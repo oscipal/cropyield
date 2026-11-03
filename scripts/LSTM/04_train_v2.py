@@ -519,6 +519,19 @@ def main(run_split=run_split, default_config: str = "lstm_v2_s2.yaml") -> None:
     meta = pd.read_parquet(data_dir / "meta.parquet")
     for c in ("country", "crop", "year", "farm"):
         meta[c] = meta[c].astype("category")
+    if cfg.get("target", {}).get("rescale_to") == "reported":
+        # scale every map so that its mean is the field yield reported in the raw metadata (all sets, so val / test
+        # are scored against it too); the within-field pattern stays. <work>/lstm/field_audit.parquet from
+        # scripts/LSTM/24_data_audit.py; field-years without a reported yield (Uruguay, a few Argentina soybean) and
+        # Switzerland (not in the table) keep their map values
+        au = pd.read_parquet(paths["work_dir"] / "lstm" / "field_audit.parquet", columns=["yield_mean", "reported"])
+        fac = (au["reported"] / au["yield_mean"]).dropna()
+        names = meta["field"].astype(str)
+        meta["target"] = (meta["target"] * names.map(fac).fillna(1.0)).astype(np.float32)
+        print(f"  target.rescale_to reported: {names.drop_duplicates().isin(fac.index).sum()} field-years rescaled "
+              "to the reported yield", flush=True)
+    elif cfg.get("target", {}).get("rescale_to"):
+        raise ValueError(f"unknown target.rescale_to {cfg['target']['rescale_to']}")
     print(f"{cfg['name']}: {len(meta):,} pixels, device {args.device}")
 
     splits = args.splits or (all_split_names(paths["split_suite"]) if cfg["splits"] == "all" else cfg["splits"])

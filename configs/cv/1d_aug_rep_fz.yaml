@@ -1,0 +1,46 @@
+# cv_1d_aug_fz with every yield map rescaled to the field yield reported in the raw metadata (user, 2026-11-03: the
+# reported field yields are trusted more than the pixel values; docs/data_audit.md shows the map / reported ratio
+# drifting by year in Brazil and Germany). target.rescale_to: reported multiplies each map by reported / map mean, in
+# train, val and test, so the within-field pattern stays and the field level is the reported one; val / test are
+# scored against the reported yield. No reported yield (Uruguay, 18 Argentina soybean) or Switzerland: map unchanged.
+# Cross-validation over years: the 6 folds world/cv<year>/all, test years 2018-2023, val = the next CV year.
+# Pixel LSTM + augmentation, early stopping on select_on: field_z, 5 members per fold, same seed as cv_1d_aug_fz.
+name: cv_1d_aug_rep_fz
+seed: 42
+
+inputs:
+  features: [s2, indices, observed, crop, country]
+  grid: 30d
+
+target:
+  standardize_by: [crop, country]    # z-score yield per group (train stats)
+  rescale_to: reported              # map mean := reported field yield (raw metadata), all sets
+
+splits: [world/cv2018/all, world/cv2019/all, world/cv2020/all, world/cv2021/all, world/cv2022/all, world/cv2023/all]
+
+model:
+  type: lstm              # pixel only: LSTM over the pixel's own series, no neighbourhood
+  hidden_size: 32         # = hidden_channels of the base ConvLSTM
+  num_layers: 1
+  head_size: 128
+  dropout: 0.2
+
+train:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  batch_size: 1024
+  pixels_per_field: 500
+  max_epochs: 100
+  patience: 10             # on select_on
+  select_on: field_z       # field-mean val error / country x crop training SD, groups equal (~1 - field R2)
+  eval_batch_size: 4096
+  gpu_data_max_gb: 2.0
+  augment: {time_shift: 1, step_dropout: 0.1}   # as convlstm_base / wv_base_aug: ±1 step shift, 10 % step dropout
+
+ensemble:
+  n_members: 5
+
+wandb:
+  project: yieldsat
+  entity: null
+  mode: disabled
