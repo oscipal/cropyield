@@ -130,7 +130,10 @@ def train_member(member, X, y_z, y_true, codes, scal, cfg, device, run, spec=Non
       field_mse (default): field-balanced val pixel MSE in t/ha2
       field_z: field-mean val error in units of the country x crop training SD, groups weighted equally
                (field_z_mse; ranks like the field R2 per group). Needs groups (per-pixel group codes).
-    loss_pos: training positions that enter the loss (default all); the others stay as patch inputs."""
+    loss_pos: training positions that enter the loss (default all); the others stay as patch inputs.
+    train.field_loss {weight: w, pixels: k}: the epoch's pixels are grouped into chunks of k pixels of the same field
+    (field_chunks), and the loss gets + w * mean over the chunks in the batch of (mean error of the chunk)^2, i.e. the
+    error the pixels of a field share (field level) counts again; errors that cancel within a field do not."""
     tc, mc = cfg["train"], cfg["model"]
     select_on = tc.get("select_on", "field_mse")
     assert select_on in ("field_mse", "field_z"), f"unknown train.select_on {select_on}"
@@ -142,6 +145,8 @@ def train_member(member, X, y_z, y_true, codes, scal, cfg, device, run, spec=Non
     opt = torch.optim.AdamW(model.parameters(), lr=tc["lr"], weight_decay=tc.get("weight_decay", 0.0))
     loss_fn = torch.nn.MSELoss()
     y_tr = torch.from_numpy(y_z)
+    fl = tc.get("field_loss") or {}
+    assert not (fl and tc.get("bucket_by_length")), "train.field_loss does not work with bucket_by_length"
     aug = tc.get("augment") or {}
     if aug:
         n_feat = X[0][0].shape[-1]
@@ -157,6 +162,8 @@ def train_member(member, X, y_z, y_true, codes, scal, cfg, device, run, spec=Non
             pos = torch.from_numpy(loss_pos[sample_per_field(codes[0][loss_pos], tc.get("pixels_per_field"), rng)])
         if tc.get("bucket_by_length") and isinstance(X[0][0], SceneSet):
             pos = bucket_by_length(pos, X[0][0].n.cpu(), tc["batch_size"], rng)
+        if fl:
+            pos, cid = field_chunks(pos, codes[0], fl.get("pixels", 8), rng)
         for i in range(0, len(pos), tc["batch_size"]):
             b = pos[i:i + tc["batch_size"]]
             if len(b) < 2:  # BatchNorm needs more than one sample
@@ -169,7 +176,14 @@ def train_member(member, X, y_z, y_true, codes, scal, cfg, device, run, spec=Non
                                    getattr(spec, "drop_cols", None))
             yb = y_tr[b].to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            loss = loss_fn(model(xd, xs, *xf), yb)
+            out = model(xd, xs, *xf)
+            loss = loss_fn(out, yb)
+            if fl:   # field level: mean error per chunk (pixels of one field) of this batch, squared
+                _, inv = torch.unique(cid[i:i + tc["batch_size"]].to(device), return_inverse=True)
+                k = int(inv.max()) + 1
+                s = torch.zeros(k, device=device).index_add_(0, inv, out - yb)
+                c = torch.zeros(k, device=device).index_add_(0, inv, torch.ones_like(yb))
+                loss = loss + fl.get("weight", 1.0) * ((s / c) ** 2).mean()
             loss.backward()
             opt.step()
             total += loss.item() * len(b)
@@ -200,6 +214,22 @@ def train_member(member, X, y_z, y_true, codes, scal, cfg, device, run, spec=Non
                 break
     model.load_state_dict(best["state"])
     return model, history, best
+
+
+def field_chunks(pos: torch.Tensor, field_codes: np.ndarray, k: int, rng) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reorder the epoch's (shuffled) sample positions into chunks of k pixels of the same field, in random chunk
+    order; returns the positions and a chunk id per position (train.field_loss). A field's last chunk can be smaller."""
+    p = pos.numpy()
+    f = field_codes[p]
+    order = np.argsort(f, kind="stable")              # by field, random within field (pos is shuffled)
+    fs = f[order]
+    start = np.r_[0, np.flatnonzero(fs[1:] != fs[:-1]) + 1]
+    rank = np.arange(len(fs)) - np.repeat(start, np.diff(np.r_[start, len(fs)]))
+    chunk = np.repeat(np.cumsum(np.r_[0, (np.diff(np.r_[start, len(fs)]) + k - 1) // k][:-1]),
+                      np.diff(np.r_[start, len(fs)])) + rank // k      # global chunk id
+    perm = rng.permutation(chunk.max() + 1)
+    o2 = np.argsort(perm[chunk], kind="stable")
+    return torch.from_numpy(p[order][o2]), torch.from_numpy(chunk[o2])
 
 
 def bucket_by_length(pos: torch.Tensor, n: torch.Tensor, batch_size: int, rng, chunk: int = 50) -> torch.Tensor:
