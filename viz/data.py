@@ -986,9 +986,13 @@ def cv_within_r(config: str, role: str, scope: str = "world") -> pd.Series:
 
 
 @st.cache_data(ttl=120)
-def cv_field_preds(config: str, role: str, scope: str = "world") -> pd.DataFrame:
-    """Field-mean target and ensemble prediction of all finished folds of a config (src.cv.field_preds)."""
-    return cv.field_preds(cv.fold_dirs(RUNS / config, scope), role)
+def cv_field_preds(config: str, role: str, scope: str = "world", target: str = "stored") -> pd.DataFrame:
+    """Field-mean target and ensemble prediction of all finished folds of a config (src.cv.field_preds); target
+    "map" / "reported" replaces the stored field target by the map mean / the reported field yield (src.cv.to_target),
+    so runs trained on different targets can be compared."""
+    f = cv.field_preds(cv.fold_dirs(RUNS / config, scope), role)
+    return f if target == "stored" or f.empty else cv.to_target(f, target)
+
 
 
 @st.cache_data(ttl=600)

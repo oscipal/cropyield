@@ -59,6 +59,21 @@ def field_preds(dirs: dict[str, Path], role: str, drop_countries: tuple[str, ...
     return f
 
 
+def to_target(f: pd.DataFrame, target: str) -> pd.DataFrame:
+    """Field targets set to the map mean ("map") or to the field yield reported in the raw metadata where there is one
+    ("reported"; others keep their map mean: Uruguay, a few Argentina soybean), from <work>/lstm/field_audit.parquet
+    (scripts/LSTM/24_data_audit.py). Lets a map-trained and a target.rescale_to: reported run be scored on the same
+    target. Switzerland is not in the table and keeps the stored target."""
+    from src.config import load_paths
+
+    au = pd.read_parquet(load_paths()["work_dir"] / "lstm" / "field_audit.parquet", columns=["yield_mean", "reported"])
+    col = {"map": "yield_mean", "reported": "reported"}[target]
+    new = f["field_year"].astype(str).map(au[col].dropna())
+    if target == "reported":
+        new = new.fillna(f["field_year"].astype(str).map(au["yield_mean"]))
+    return f.assign(target=new.fillna(f["target"]).astype(float))
+
+
 def mark_seen(f: pd.DataFrame, scope: str = "world") -> pd.DataFrame:
     """Add `seen`: True if the field-year's physical field (fields.parquet) is in the training set of the fold that
     predicted it (the same land recurs across years under other field IDs). Only `seen == False` matches the target

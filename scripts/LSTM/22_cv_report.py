@@ -1,7 +1,9 @@
 """Cross-validation over years: pooled test (and val) scores of configs trained on the folds <scope>/cv<year>/all.
 
     python scripts/LSTM/22_cv_report.py --configs cv_1d_aug cv_base_aug_fz --ref cv_1d_aug --out docs/results_cv_<topic>.md
-    (--seen: also new vs seen fields separately, src/cv.py mark_seen)
+    (--seen: also new vs seen fields separately, src/cv.py mark_seen;
+     --target map | reported: score every run against the map means / the reported field yields of the raw
+     metadata, src/cv.py to_target; default: the targets stored in the runs)
 
 Folds, scores and the 10-field minimum: src/cv.py, src/splitting.py (CV_YEARS, CV_MIN_FIELDS). Ensemble predictions
 only. Switzerland is left out of the doc and the console (CLAUDE.md); the visualizer shows it.
@@ -16,7 +18,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.config import load_paths  # noqa: E402
-from src.cv import field_preds, fold_dirs, mark_seen, paired, scores, summary  # noqa: E402
+from src.cv import field_preds, fold_dirs, mark_seen, paired, scores, summary, to_target  # noqa: E402
 from src.splitting import CV_MIN_FIELDS, CV_YEARS  # noqa: E402
 
 DROP = ("Switzerland",)
@@ -34,6 +36,8 @@ def main() -> None:
     ap.add_argument("--title", default="Cross-validation over years")
     ap.add_argument("--note", default="", help="extra header text: what is new")
     ap.add_argument("--seen", action="store_true", help="also score new and seen fields separately (cv.mark_seen)")
+    ap.add_argument("--target", choices=["stored", "map", "reported"], default="stored",
+                    help="field target: as stored in the runs (default), the map mean, or the reported field yield")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     ref = args.ref or args.configs[0]
@@ -45,6 +49,8 @@ def main() -> None:
         dirs = fold_dirs(runs / c, args.scope)
         for role in ("test", "val"):
             F[c, role] = field_preds(dirs, role, DROP)
+            if args.target != "stored":
+                F[c, role] = to_target(F[c, role], args.target)
             if args.seen:
                 F[c, role] = mark_seen(F[c, role], args.scope)
             G[c, role], C[c, role] = scores(F[c, role])
@@ -60,6 +66,12 @@ def main() -> None:
          "doc (shown in the visualizer).",
          "Caveats: 6 test years; cells have 10–236 fields; the val scores come from the year used for early "
          "stopping of the same fold, so they are slightly optimistic."]
+    if args.target == "reported":
+        L += ["", "**Target: the reported field yield** of the raw metadata wherever there is one (all fields except "
+              "Uruguay and 18 Argentina soybean, which keep their map mean), for every config (src/cv.py to_target)."]
+    elif args.target == "map":
+        L += ["", "**Target: the map mean** of every field-year, for every config (src/cv.py to_target), also for "
+              "runs trained on rescaled maps."]
     if args.note:
         L += ["", args.note]
     for role in ("test", "val"):

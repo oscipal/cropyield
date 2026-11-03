@@ -25,19 +25,27 @@ if cfgs.empty:
     st.info("No cross-validation run yet (no world__cv<year>__all folder).")
     st.stop()
 
-c1, c2, c3 = st.columns([3, 1, 2])
+TARGETS = {"map": "map mean", "reported": "reported yield", "stored": "as trained"}
+c1, c2, c3, c4 = st.columns([3, 1, 2, 2])
 shown = c1.multiselect("Setups", list(cfgs["config"]), default=list(cfgs["config"]), key="cv_cfgs")
 role = c2.segmented_control("Set", ["test", "val"], default="test", key="cv_role") or "test"
+target = c4.segmented_control("Scored against", list(TARGETS), default="map", format_func=TARGETS.get,
+                              key="cv_target") or "map"
 if not shown:
     st.stop()
 ref = c3.selectbox("Compare with", shown, key="cv_ref")
+st.caption("**Scored against**: the field value every setup is compared with. *Map mean* = mean of the yield map's "
+           "pixels (the usual label); *reported yield* = the field yield given in the raw metadata (all fields except "
+           "Uruguay, 18 Argentina soybean and Switzerland, which keep their map mean; Data audit page); *as trained* "
+           "= each setup's own target, so a setup trained on rescaled maps (cv_1d_aug_rep_fz) is scored on the "
+           "reported yield and the others on the map mean: not comparable.")
 
 prog = cfgs[cfgs["config"].isin(shown)].assign(
     **{"folds done": lambda d: d["done"].map(lambda x: f"{len(x)} / {len(YEARS)}: {', '.join(x) or '–'}"),
        "folds started": lambda d: d["started"].map(", ".join)})[["config", "folds done", "folds started"]]
 st.dataframe(prog, hide_index=True, width="content")
 
-F = {c: data.cv_field_preds(c, role) for c in shown}
+F = {c: data.cv_field_preds(c, role, target=target) for c in shown}
 G, C = {}, {}
 for c in shown:
     G[c], C[c] = cv.scores(F[c])
