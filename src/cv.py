@@ -59,6 +59,24 @@ def field_preds(dirs: dict[str, Path], role: str, drop_countries: tuple[str, ...
     return f
 
 
+def mark_seen(f: pd.DataFrame, scope: str = "world") -> pd.DataFrame:
+    """Add `seen`: True if the field-year's physical field (fields.parquet) is in the training set of the fold that
+    predicted it (the same land recurs across years under other field IDs). Only `seen == False` matches the target
+    scenario of new fields; inputs that identify a location (latlon, coords) can memorise seen fields."""
+    from src.config import load_paths
+    from src.splits import load_split
+    paths = load_paths()
+    phys = pd.read_parquet(paths["work_dir"] / "fields.parquet", columns=["field", "physical_field"]).set_index(
+        "field")["physical_field"]
+    seen = pd.Series(False, index=f.index)
+    for y in f["fold"].unique():
+        tr = load_split(paths["split_suite"], scope, f"cv{y}", "all")["train_fields"]
+        known = set(phys.reindex(tr).dropna())
+        m = f["fold"] == y
+        seen[m] = f.loc[m, "field_year"].map(phys).isin(known).to_numpy()
+    return f.assign(seen=seen.to_numpy())
+
+
 def _scores(g: pd.DataFrame) -> pd.Series:
     y, p = g["target"].to_numpy(), g["pred"].to_numpy()
     sst = ((y - y.mean()) ** 2).sum()
