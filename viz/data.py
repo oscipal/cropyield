@@ -989,3 +989,11 @@ def cv_within_r(config: str, role: str, scope: str = "world") -> pd.Series:
 def cv_field_preds(config: str, role: str, scope: str = "world") -> pd.DataFrame:
     """Field-mean target and ensemble prediction of all finished folds of a config (src.cv.field_preds)."""
     return cv.field_preds(cv.fold_dirs(RUNS / config, scope), role)
+
+
+@st.cache_data(ttl=600)
+def field_audit() -> pd.DataFrame | None:
+    """Per-field audit table of scripts/LSTM/24_data_audit.py (raw metadata: quality grade, reported yield; map mean,
+    ratios, coverage, duplicates), or None before the script has run. Switzerland is not in it."""
+    path = WORK / "lstm" / "field_audit.parquet"
+    return pd.read_parquet(path) if path.exists() else None
