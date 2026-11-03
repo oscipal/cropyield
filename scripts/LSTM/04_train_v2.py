@@ -292,7 +292,8 @@ def add_daily(X: dict, idx: dict, meta: pd.DataFrame, names: list[str], spec) ->
 
 
 TIME_OPTIONS = ("align", "season")                                 # applied to train, val and test
-FILTER_OPTIONS = ("edge_buffer_m", "min_observed", "countries", "crops", "years")   # inputs.train_filters only
+FILTER_OPTIONS = ("edge_buffer_m", "min_observed", "countries", "crops", "years",
+                  "max_large_patch_share")   # inputs.train_filters only
 
 
 def loader_inputs(split_name: str, inputs: dict, patch: int | None):
@@ -308,6 +309,14 @@ def loader_inputs(split_name: str, inputs: dict, patch: int | None):
         raise KeyError(f"unknown train_filters {sorted(unknown)}; known: {FILTER_OPTIONS}")
     if "season" in common:
         common["season"] = tuple(common["season"])
+    if "max_large_patch_share" in filters:
+        # drop training field-years whose delivered footprint has more than this share in missing patches of
+        # >= 0.25 ha (<work>/lstm/field_footprint.parquet from scripts/LSTM/23_patchy_fields.py; Switzerland is
+        # not in it and is never dropped)
+        fp = pd.read_parquet(load_paths()["work_dir"] / "lstm" / "field_footprint.parquet")
+        filters["exclude_fields"] = list(fp.index[fp["large_share"] > filters.pop("max_large_patch_share")])
+        print(f"  train_filters: {len(filters['exclude_fields'])} field-years with large missing patches excluded "
+              "from training", flush=True)
     sc = fit_scaler(split=split_name, role="train", **common, **filters)
     X, rows, d0 = {}, {}, None
     for r in (0, 1, 2):

@@ -33,6 +33,7 @@ Time axis (dynamic features):
 Pixels (applied in this order, the same for every feature):
     split + role, or fields       which field-years
     countries, crops, years       keep only these
+    exclude_fields                drop these field-years (e.g. patchy yield maps, train_filters.max_large_patch_share)
     edge_buffer_m                 drop pixels closer than this to the field edge (distance from the pixel centre
                                   to the nearest pixel centre without yield, so 10 = outermost ring; holes in the
                                   yield map count as edge). The Swiss Perich farm is already buffered by 20 m.
@@ -244,7 +245,7 @@ def neighbours(rows: np.ndarray, k: int) -> np.ndarray:
 
 def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid="10d", fields=None,
           countries=None, crops=None, years=None, edge_buffer_m=0.0, min_observed=0, pixels_per_field=None,
-          seed=0, align="calendar", season=None) -> dict:
+          seed=0, align="calendar", season=None, exclude_fields=None) -> dict:
     """Resolved features, time axis and pixel rows of a load() / fit_scaler() call."""
     if grid not in GRIDS:
         raise ValueError(f"grid must be one of {list(GRIDS)}, got {grid!r}")
@@ -273,6 +274,8 @@ def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid
         if keep is not None:
             v = meta_all[col].to_numpy()[rows]
             rows = rows[np.isin(v.astype(str), [str(x) for x in keep])]
+    if exclude_fields is not None and len(exclude_fields):
+        rows = rows[~np.isin(meta_all["field"].to_numpy()[rows], list(exclude_fields))]
     if edge_buffer_m:
         rows = rows[edge_distance(rows) > edge_buffer_m]
     if min_observed:
@@ -306,13 +309,13 @@ def load(split: str | None = None, role: str | list[str] = "train", features: li
          season: tuple[int, int] | None = None, countries: list[str] | None = None, crops: list[str] | None = None,
          years: list[int] | None = None, edge_buffer_m: float = 0.0, min_observed: int = 0,
          pixels_per_field: int | None = None, seed: int = 0, patch: int | None = None, dtype=np.float16,
-         scaler: Scaler | None = None, verbose: bool = True) -> Data:
+         scaler: Scaler | None = None, verbose: bool = True, exclude_fields: list[str] | None = None) -> Data:
     """Inputs and target of one split role (e.g. "world/loyo/all", "train"), or of explicit `fields`, or of all
     pixels (split=None). See the module docstring. With `scaler` (from fit_scaler) the features are z-scored in
     float32 before they are stored and NaN -> 0 (d.normalized = True): one rounding to `dtype` only, the form
     the training script uses."""
     p = _plan(split, role, features, grid, fields, countries, crops, years, edge_buffer_m, min_observed,
-              pixels_per_field, seed, align, season)
+              pixels_per_field, seed, align, season, exclude_fields)
     meta_all, rows, steps = p["meta_all"], p["rows"], p["steps"]
     dyn_names, sta_names = p["dyn_names"], p["sta_names"]
     n, T = len(rows), len(steps)
