@@ -27,7 +27,8 @@ if cfgs.empty:
 
 TARGETS = {"map": "map mean", "reported": "reported yield", "stored": "as trained"}
 c1, c2, c3, c4 = st.columns([3, 1, 2, 2])
-shown = c1.multiselect("Setups", list(cfgs["config"]), default=list(cfgs["config"]), key="cv_cfgs")
+shown = c1.multiselect("Setups", list(cfgs["config"]), key="cv_cfgs",
+                       default=[c for c in cfgs["config"] if not c.startswith("cv_1d_hp_")])  # tuning: Tuning page
 role = c2.segmented_control("Set", ["test", "val"], default="test", key="cv_role") or "test"
 target = c4.segmented_control("Scored against", list(TARGETS), default="map", format_func=TARGETS.get,
                               key="cv_target") or "map"
