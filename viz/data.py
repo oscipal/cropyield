@@ -394,7 +394,11 @@ MODEL_FAMILIES = {
     "World variants (ConvLSTM)": ["wv_base", "wv_edge", "wv_1d", "wv_wxdaily", "wv_sm", "wv_smanom", "wv_gdd",
                                   "wv_scenes", "wv_base_aug", "wv_1d_aug", "wv_1d_aug_s2",
                                   "wv_1d_aug_scenes", "wv_base_aug_fz", "wv_base_aug_fz_s2"],
-    "Cross-validation (World)": ["cv_1d_aug", "cv_1d_aug_fz", "cv_1d_aug_fz_s2"],
+    "Cross-validation (World)": ["cv_1d_aug", "cv_1d_aug_fz", "cv_1d_aug_fz_s2", "cv_base_aug_fz",
+                                 "cv_1d_aug_strong_fz", "cv_1d_aug_smanom_fz", "cv_1d_aug_fl_fz",
+                                 "cv_1d_aug_latlon_fz", "cv_1d_aug_nopatchy_fz", "cv_1d_aug_rep_fz"],
+    "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
+                                   "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
 }
 
 
@@ -429,6 +433,8 @@ FAMILY_NOTES = {
     "Cross-validation (World)": "Cross-validation over years (.claude/plans/cross_validation.md): 6 folds "
                                 "world/cv<year>/all, test years 2018-2023, val = the next CV year; scores pooled over "
                                 "the folds on the Cross-validation page.",
+    "Hyperparameter tuning (CV)": "Step 6 of .claude/plans/cross_validation.md: cv_1d_aug_fz with one hyperparameter "
+                                  "changed per run, all 6 CV folds; chosen on CV val, reported on CV test.",
     "Field image": "Predicts the whole yield map of a field in one pass (temporal encoder per pixel, then a 2D U-Net "
                    "over the field). Screened on 4 splits; not better than the patch LSTM, so not pursued.",
 }
@@ -439,6 +445,32 @@ VARIANT_NOTES = {
                  "pixel MSE, t/ha).",
     "cv_1d_aug_fz": "cv_1d_aug with early stopping on the field-level criterion (select_on: field_z); same seed.",
     "cv_1d_aug_fz_s2": "cv_1d_aug_fz with other random seeds: run-to-run noise under CV.",
+    "cv_base_aug_fz": "ConvLSTM baseline under CV: as wv_base_aug_fz (5 x 5 patch, augmentation, field_z "
+                      "criterion), all 6 folds.",
+    "cv_1d_aug_strong_fz": "cv_1d_aug_fz with stronger augmentation: ±2 steps shift, 20 % step dropout.",
+    "cv_1d_aug_smanom_fz": "cv_1d_aug_fz + daily soil-moisture anomalies (layer 1, root zone) in a late GRU "
+                           "branch, as wv_smanom.",
+    "cv_1d_aug_fl_fz": "cv_1d_aug_fz + field-level loss: batches of 8-pixel chunks of one field, + (mean error of "
+                       "the chunk)² with weight 1.",
+    "cv_1d_aug_latlon_fz": "cv_1d_aug_fz with the field location (centroid lat / lon) instead of the country "
+                           "one-hot; can memorise land seen in other years (score new fields).",
+    "cv_1d_aug_nopatchy_fz": "cv_1d_aug_fz trained without the patchy yield maps (> 20 % of the footprint in "
+                             "missing patches ≥ 0.25 ha; mostly Uruguay); val / test keep all fields.",
+    "cv_1d_aug_rep_fz": "cv_1d_aug_fz with every yield map rescaled to the field yield reported in the raw metadata "
+                        "(train, val and test; Uruguay keeps its maps). Its targets differ from the other runs, so "
+                        "compare it via docs/results_cv_reported.md (all runs scored on the reported yield).",
+    "cv_1d_hp_h16": "cv_1d_aug_fz with hidden size 16 (one change; step 6 tuning).",
+    "cv_1d_hp_h64": "cv_1d_aug_fz with hidden size 64 (one change; step 6 tuning).",
+    "cv_1d_hp_h128": "cv_1d_aug_fz with hidden size 128 (one change; step 6 tuning).",
+    "cv_1d_hp_l2": "cv_1d_aug_fz with 2 LSTM layers (one change; step 6 tuning).",
+    "cv_1d_hp_l3": "cv_1d_aug_fz with 3 LSTM layers (one change; step 6 tuning).",
+    "cv_1d_hp_lr3e3": "cv_1d_aug_fz with learning rate 3e-3 (one change; step 6 tuning).",
+    "cv_1d_hp_lr1e2": "cv_1d_aug_fz with learning rate 1e-2 (one change; step 6 tuning).",
+    "cv_1d_hp_lr3e4": "cv_1d_aug_fz with learning rate 3e-4 (one change; step 6 tuning).",
+    "cv_1d_hp_do04": "cv_1d_aug_fz with dropout 0.4 (one change; step 6 tuning).",
+    "cv_1d_hp_wd1e3": "cv_1d_aug_fz with weight decay 1e-3 (one change; step 6 tuning).",
+    "cv_1d_hp_ppf100": "cv_1d_aug_fz with 100 pixels per field per epoch (one change; step 6 tuning).",
+    "cv_1d_hp_lr1e4": "cv_1d_aug_fz with learning rate 1e-4 (one change; step 6 tuning).",
     "wv_base": "Base: convlstm_base on the new loader (S2 + indices + observed + crop / country, 30-day grid), 5 members.",
     "wv_base_aug": "wv_base with augmentation as convlstm_base (±1-step time shift, 10 % step dropout): what dropping it costs.",
     "wv_1d_aug": "wv_1d (pixel LSTM, no neighbourhood) with the augmentation of wv_base_aug.",
@@ -992,7 +1024,6 @@ def cv_field_preds(config: str, role: str, scope: str = "world", target: str = "
     so runs trained on different targets can be compared."""
     f = cv.field_preds(cv.fold_dirs(RUNS / config, scope), role)
     return f if target == "stored" or f.empty else cv.to_target(f, target)
-
 
 
 @st.cache_data(ttl=600)
