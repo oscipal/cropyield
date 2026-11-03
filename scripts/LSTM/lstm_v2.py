@@ -185,21 +185,36 @@ def _keys(df: pd.DataFrame, cols: list[str]) -> np.ndarray:
 
 class LSTMv2(nn.Module):
     """Paper LSTM (2 x LSTM 128, FC 128 -> BN -> ReLU -> FC 1) with optional dropout between the LSTM
-    layers and before the output layer."""
+    layers and before the output layer.
+
+    daily_in: number of daily per-field series (model.daily_features) given as a third input xf (B, days, daily_in);
+    as in convlstm.ConvLSTMModel a GRU (late_hidden units) reads them, its last state joins the head input, and
+    during training it is zeroed per sample with probability late_dropout (modality dropout)."""
 
     def __init__(self, n_in: int, hidden_size: int = 128, num_layers: int = 2, head_size: int = 128,
-                 dropout: float = 0.0):
+                 dropout: float = 0.0, daily_in: int = 0, late_hidden: int = 16, late_dropout: float = 0.0):
         super().__init__()
         self.lstm = nn.LSTM(n_in, hidden_size, num_layers=num_layers, batch_first=True,
                             dropout=dropout if num_layers > 1 else 0.0)
-        self.head = nn.Sequential(nn.Linear(hidden_size, head_size), nn.BatchNorm1d(head_size), nn.ReLU(),
+        self.daily = nn.GRU(daily_in, late_hidden, batch_first=True) if daily_in else None
+        self.late_dropout = late_dropout
+        n = hidden_size + (late_hidden if daily_in else 0)
+        self.head = nn.Sequential(nn.Linear(n, head_size), nn.BatchNorm1d(head_size), nn.ReLU(),
                                   nn.Dropout(dropout), nn.Linear(head_size, 1))
 
-    def forward(self, xd: torch.Tensor, xs: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, xd: torch.Tensor, xs: torch.Tensor | None = None, xf: torch.Tensor | None = None) -> torch.Tensor:
         if xs is not None and xs.shape[-1] > 0:
             xd = torch.cat([xd, xs[:, None, :].expand(-1, xd.shape[1], -1)], dim=-1)
         _, (h, _) = self.lstm(xd)
-        return self.head(h[-1]).squeeze(-1)
+        feats = h[-1]
+        if self.daily is not None:
+            _, hn = self.daily(xf)                                         # (B, days, F_daily)
+            d = hn[-1]
+            if self.training and self.late_dropout > 0:                    # inverted, like nn.Dropout
+                keep = (torch.rand(d.shape[0], 1, device=d.device) >= self.late_dropout).to(d.dtype)
+                d = d * keep / max(1.0 - self.late_dropout, 1e-6)
+            feats = torch.cat([feats, d], dim=-1)
+        return self.head(feats).squeeze(-1)
 
 
 def sample_per_field(field_codes: np.ndarray, k: int | None, rng: np.random.Generator) -> np.ndarray:

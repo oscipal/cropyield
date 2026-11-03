@@ -86,9 +86,11 @@ def predict(model, inputs, batch_size, device) -> np.ndarray:
 def build_model(cfg: dict, n_dyn: int, n_static: int, dyn_names: list[str] | None = None) -> torch.nn.Module:
     mc = cfg["model"]
     late = mc.get("late_features") or []          # convlstm only: dynamic inputs fused late (per-field series)
-    daily = mc.get("daily_features") or []        # convlstm only: daily per-field series, own GRU branch, fused late
-    if (late or daily) and mc.get("type") != "convlstm":
-        raise ValueError("model.late_features / daily_features need model.type: convlstm")
+    daily = mc.get("daily_features") or []        # convlstm / lstm: daily per-field series, own GRU branch, fused late
+    if late and mc.get("type") != "convlstm":
+        raise ValueError("model.late_features needs model.type: convlstm")
+    if daily and mc.get("type", "lstm") not in ("convlstm", "lstm"):
+        raise ValueError("model.daily_features needs model.type: convlstm or lstm")
     if mc.get("type", "lstm") == "patch":
         return PatchLSTM(n_dyn, n_static, mc["patch_size"], mc["conv_channels"], mc["hidden_size"],
                          mc["num_layers"], mc["head_size"], mc.get("dropout", 0.0))
@@ -100,7 +102,8 @@ def build_model(cfg: dict, n_dyn: int, n_static: int, dyn_names: list[str] | Non
                              mc["kernel_size"], mc["head_size"], mc.get("dropout", 0.0),
                              [dyn_names.index(n) for n in late], mc.get("late_hidden", 16),
                              mc.get("late_dropout", 0.0), len(daily))
-    return LSTMv2(n_dyn + n_static, mc["hidden_size"], mc["num_layers"], mc["head_size"], mc.get("dropout", 0.0))
+    return LSTMv2(n_dyn + n_static, mc["hidden_size"], mc["num_layers"], mc["head_size"], mc.get("dropout", 0.0),
+                  len(daily), mc.get("late_hidden", 16), mc.get("late_dropout", 0.0))
 
 
 def local_neighbours(nbr_all: np.ndarray, idx: np.ndarray, n_total: int) -> torch.Tensor:
