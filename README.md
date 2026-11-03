@@ -15,7 +15,7 @@ The repository contains
 3. **LSTM v2**, the paper LSTM with extra inputs, per-crop target scaling, field-balanced training,
    regularisation and a 5-member Deep Ensemble.
 
-Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`, none yet); also on the visualizer's homepage and its Cross-validation page.
+Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`; so far `docs/results_cv_criterion.md`: stopping criterion on the 1-D model, `docs/results_cv_convlstm.md`: ConvLSTM vs 1-D, `docs/results_cv_addons.md`: add-ons on the 1-D model; year offsets diagnosed in `docs/year_offsets_screening.md`, `docs/results_cv_field_loss.md`: field-level loss, `docs/results_cv_tuning.md`: hyperparameter tuning, `docs/results_cv_latlon.md`: field location instead of country, `docs/results_cv_nopatchy.md`: training without the patchy maps, `docs/results_cv_reported.md` / `docs/results_cv_reported_maptarget.md`: maps rescaled to the reported field yield, scored on the reported yield / on the map means); missing patches in the yield maps vs the CV errors in `docs/patchy_fields_cv.md` (and on the visualizer's Patchy fields page); data audit of the yield labels (expert quality grades, map mean vs reported field yield, duplicates) in `docs/data_audit.md` (and on the visualizer's Data audit page); also on the visualizer's homepage, its Cross-validation page (with a switch to score all setups on the map mean or the reported field yield) and its Tuning page (hyperparameter tuning as one plot).
 
 ## Setup
 
@@ -44,7 +44,7 @@ configs/
   world_variants/         base model (convlstm_base, World LOYO) + one change each: edge, 1d, wxdaily, sm, smanom,
                           gdd, scenes; base_aug, 1d_aug (+ _s2, _scenes); base_aug_fz (+ _s2): early stopping on
                           the field-level criterion (.claude/plans/world_variants.md)
-  cv/                     cross-validation over years (6 folds world/cv<year>/all): 1d_aug (+ _fz, _fz_s2)
+  cv/                     cross-validation over years (6 folds world/cv<year>/all): 1d_aug (+ _fz, _fz_s2, _strong_fz, _smanom_fz, _fl_fz, _latlon_fz, _nopatchy_fz, _rep_fz: maps rescaled to the reported field yield), base_aug_fz (ConvLSTM); hp/ = tuning of 1d_aug_fz, one change per config
                           (.claude/plans/cross_validation.md)
   field_image_s2.yaml     field-image model (temporal encoder + U-Net over the whole field)
 scripts/
@@ -81,6 +81,8 @@ scripts/
                           -> lstm/data_gdd/ (grid "gdd")
     21_patchiness.py      a run's errors vs the patchiness of the yield map (holes, edge share) -> docs/patchiness_<run>.md
     22_cv_report.py       cross-validation over years: pooled scores of configs trained on the CV folds -> docs/results_cv_<topic>.md
+    23_patchy_fields.py   missing patches in the yield maps (vs the delivered field footprint) and the CV errors -> docs/patchy_fields_cv.md
+    24_data_audit.py      data audit: raw metadata (quality grade, reported yield), map mean vs reported yield, map checks -> docs/data_audit.md
     paper_lstm_results.yaml   the paper's LSTM results (appendix Tab. 13–18)
 src/
   config.py               loads configs/paths.yaml
@@ -113,6 +115,18 @@ docs/
   world_inputs_screening.md       World LOYO: + weather, + soil/terrain, edge loss mask vs loyo_ref and the early ConvLSTMs (val)
   world_variants_screening.md     World LOYO: base ConvLSTM without augmentation + one change per variant (val and test)
   results_world_variants.md       test tables of the world variants (03_report.py)
+  results_cv_criterion.md         cross-validation: old vs field-level stopping criterion, 1-D model (22_cv_report.py)
+  results_cv_convlstm.md          cross-validation: ConvLSTM vs 1-D pixel LSTM (22_cv_report.py)
+  results_cv_addons.md            cross-validation: stronger augmentation, soil-moisture anomalies on the 1-D model
+  year_offsets_screening.md       cross-validation: share of year offsets in the field error, does the model see the year
+  results_cv_field_loss.md        cross-validation: field-level loss term on the 1-D model (22_cv_report.py)
+  results_cv_tuning.md            cross-validation: hyperparameter tuning of the 1-D model, one change per run
+  results_cv_latlon.md            cross-validation: field lat / lon instead of country, new vs seen fields
+  patchy_fields_cv.md             missing patches in the yield maps and how they affect the CV errors (23_patchy_fields.py)
+  results_cv_nopatchy.md          cross-validation: the 1-D model trained without the patchy yield maps
+  results_cv_reported.md          cross-validation: maps rescaled to the reported field yield, all runs scored on the reported yield
+  results_cv_reported_maptarget.md  the same runs scored on the map means
+  data_audit.md                   data audit of the yield labels: quality grades, map mean vs reported field yield, duplicates (24_data_audit.py)
   patchiness_wv_base.md           error vs patchiness of the yield map (holes, edges) for wv_base (scripts/LSTM/21_patchiness.py)
   loyo_eval.md            val scores vs a peak-NDVI baseline, on new fields only, with paired bootstrap CIs
   features.md             every loader feature: unit, source, known issues, coverage per country
@@ -215,6 +229,9 @@ python scripts/LSTM/04_train_v2.py --config configs/world_variants/base.yaml   #
                                      # wxdaily, sm, smanom, gdd, scenes), World LOYO, 5 members (~3 h each, scenes ~10 h)
 python scripts/LSTM/03_report.py --out docs/results_<topic>.md       # full tables of the given --configs
 python scripts/LSTM/22_cv_report.py --configs <a> <b> --out docs/results_cv_<topic>.md   # CV over years (pooled folds)
+                                                    # --seen: new vs seen fields separately
+                                                    # --target map|reported: score every run on the map means / reported field yields
+python scripts/LSTM/24_data_audit.py --config cv_1d_aug_fz   # data audit of the yield labels -> docs/data_audit.md
 python scripts/LSTM/10_summary.py                                    # -> docs/results_summary.md
 ```
 
