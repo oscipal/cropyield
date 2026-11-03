@@ -15,6 +15,7 @@ A feature list is a list of group specs, each `group` or `group:argument` (in YA
     terrain                 6 terrain features (scripts/LSTM/14_build_terrain.py); terrain:slope,elevation
     soil                    8 SoilGrids properties 0-30 cm in physical units; soil:<spec> (src/soil.py)
     coords                  coord_x / y / z as delivered (location; encoding undocumented; leaks the region under LORO)
+    latlon                  lat / lon (deg) of the field-year's outline centroid (location; leaks the region under LORO)
     crop, country           one-hot (categories of the whole dataset, so train / val / test agree)
 
 Dynamic features have one value per time step of the grid, static ones one per pixel.
@@ -100,6 +101,11 @@ GROUP_DOCS = {
     "coords": ("`<work>/lstm/data/static.npy`", "Pixel location as delivered (coord_x / y / z, values in [-1, 1]).",
                "Encoding undocumented and not a plain unit sphere (Brazil and Uruguay, both southern hemisphere, "
                "have opposite signs of coord_z). Identifies the region: leaks it under LORO splits; opt-in only."),
+    "latlon": ("`<work_dir>/field_shapes.gpkg` (cached in `<work>/lstm/field_lonlat.parquet`)",
+               "Latitude and longitude (degrees) of the field-year's outline centroid, the same for all its pixels.",
+               "Added 2026-11-02 because `coords` does not map smoothly onto latitude / longitude (within Argentina "
+               "a linear fit on coord_x/y/z explains 4 % of the latitude). Identifies the region and, under LOYO, "
+               "physical fields that recur across years: score seen and new fields separately."),
     "crop": ("`meta.parquet`", "One-hot crop over all crops in the dataset.",
              "Swiss winter_cereal is barley and triticale together (per the dataset README)."),
     "country": ("`meta.parquet`", "One-hot country over all countries in the dataset.",
@@ -119,7 +125,7 @@ TERRAIN_DOCS = {"elevation": "height above sea level", "rel_elevation": "height 
                 "curvature": "convex (crest, +) / concave (hollow, -), minus the Laplacian"}
 CATEGORICAL = ("crop", "country")
 DYNAMIC_GROUPS = ("s2", "indices", "observed", "lai", "weather", "era5land")
-STATIC_GROUPS = ("terrain", "soil", "coords") + CATEGORICAL
+STATIC_GROUPS = ("terrain", "soil", "coords", "latlon") + CATEGORICAL
 
 
 @dataclass
@@ -175,6 +181,8 @@ def resolve(features: list[str], static_names: list[str], categories: dict[str, 
             out.append(Group(g, [c[0] for c in cols], [c[2] for c in cols], False, cols))
         elif g == "coords":
             out.append(Group(g, list(COORDS), ["as delivered"] * 3, False, [static_names.index(c) for c in COORDS]))
+        elif g == "latlon":
+            out.append(Group(g, ["lat", "lon"], ["deg N", "deg E"], False))
         elif g in CATEGORICAL:
             cats = categories[g]
             out.append(Group(g, [f"{g}={c}" for c in cats], ["one-hot"] * len(cats), False, cats))

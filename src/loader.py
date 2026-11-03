@@ -131,6 +131,21 @@ def seasons() -> pd.DataFrame:
     return t
 
 
+@lru_cache(maxsize=1)
+def field_lonlat() -> pd.DataFrame:
+    """lat / lon (deg) of every field-year's outline centroid (`<work_dir>/field_shapes.gpkg`), for the `latlon`
+    features; cached in <work_dir>/lstm/field_lonlat.parquet."""
+    path = _base()["work"] / "field_lonlat.parquet"
+    if path.exists():
+        return pd.read_parquet(path)
+    import geopandas as gpd
+    g = gpd.read_file(load_paths()["work_dir"] / "field_shapes.gpkg", layer="all")
+    c = g.geometry.to_crs(3857).centroid.to_crs(4326)
+    ll = pd.DataFrame({"lat": c.y.to_numpy(), "lon": c.x.to_numpy()}, index=pd.Index(g["field"].to_numpy(), name="field"))
+    ll.to_parquet(path)
+    return ll
+
+
 def field_latitudes() -> pd.Series:
     """Latitude (deg) of every field-year's outline centroid (`<work_dir>/field_shapes.gpkg`), for the sun angle
     of the LAI network; cached in <work_dir>/lstm/field_lat.parquet."""
@@ -343,6 +358,11 @@ def _static(plan: dict, rows: np.ndarray) -> np.ndarray:
                 static[a:a + BLOCK, j:j + k] = soil.compute(st_mm, rows[a:a + BLOCK], g.arg)
         elif g.group == "coords":
             static[:, j:j + k] = np.asarray(st_mm[rows])[:, g.arg]
+        elif g.group == "latlon":
+            ll = field_lonlat()
+            i = ll.index.get_indexer(meta_all["field"].to_numpy()[rows])
+            assert (i >= 0).all(), "field-years without an outline in field_shapes.gpkg"
+            static[:, j:j + k] = ll[["lat", "lon"]].to_numpy(np.float32)[i]
         else:  # one-hot crop / country
             v = meta_all[g.group].astype(str).to_numpy()[rows]
             static[:, j:j + k] = (v[:, None] == np.array(g.arg)[None, :]).astype(np.float32)
