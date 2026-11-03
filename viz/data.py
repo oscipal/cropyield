@@ -949,6 +949,42 @@ def cv_configs(scope: str = "world") -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["config", "started", "done"])
 
 
+@st.cache_data
+def field_footprint() -> pd.DataFrame | None:
+    """Missing shares of every field-year's delivered footprint (scripts/LSTM/23_patchy_fields.py; no Switzerland),
+    with country / crop / year."""
+    path = WORK / "lstm" / "field_footprint.parquet"
+    if not path.exists():
+        return None
+    f = fields_table().set_index("field")[["country", "crop", "year"]]
+    return pd.read_parquet(path).join(f, how="inner")
+
+
+@st.cache_resource
+def _missing_pixels() -> pd.DataFrame:
+    return pd.read_parquet(WORK / "lstm" / "field_missing_pixels.parquet")
+
+
+def missing_pixels(field: str) -> pd.DataFrame:
+    """Footprint pixels without yield of one field-year: row / col (frame of meta.parquet), large patch or small gap."""
+    m = _missing_pixels()
+    return m[m["field_year"] == field]
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cv_within_r(config: str, role: str, scope: str = "world") -> pd.Series:
+    """Within-field Pearson r between pixel prediction and target per field-year (> 20 pixels), all CV folds."""
+    out = []
+    for d in cv.fold_dirs(RUNS / config, scope).values():
+        p = pd.read_parquet(d / f"preds_{role}.parquet", columns=["field_year", "target", "pred"])
+        out.append(p.groupby("field_year", observed=True).apply(
+            lambda x: np.corrcoef(x["target"], x["pred"])[0, 1]
+            if len(x) > 20 and x["pred"].std() > 0 and x["target"].std() > 0 else np.nan, include_groups=False))
+    s = pd.concat(out) if out else pd.Series(dtype=float)
+    s.index = s.index.astype(str)
+    return s
+
+
 @st.cache_data(ttl=120)
 def cv_field_preds(config: str, role: str, scope: str = "world") -> pd.DataFrame:
     """Field-mean target and ensemble prediction of all finished folds of a config (src.cv.field_preds)."""
