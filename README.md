@@ -231,6 +231,7 @@ python scripts/LSTM/03_report.py --out docs/results_<topic>.md       # full tabl
 python scripts/LSTM/22_cv_report.py --configs <a> <b> --out docs/results_cv_<topic>.md   # CV over years (pooled folds)
                                                     # --seen: new vs seen fields separately
                                                     # --target map|reported: score every run on the map means / reported field yields
+                                                    # --by-grade: Good + Average vs Bad yield maps separately
 python scripts/LSTM/24_data_audit.py --config cv_1d_aug_fz   # data audit of the yield labels -> docs/data_audit.md
 python scripts/LSTM/10_summary.py                                    # -> docs/results_summary.md
 ```

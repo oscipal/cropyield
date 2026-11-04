@@ -3,7 +3,9 @@
     python scripts/LSTM/22_cv_report.py --configs cv_1d_aug cv_base_aug_fz --ref cv_1d_aug --out docs/results_cv_<topic>.md
     (--seen: also new vs seen fields separately, src/cv.py mark_seen;
      --target map | reported: score every run against the map means / the reported field yields of the raw
-     metadata, src/cv.py to_target; default: the targets stored in the runs)
+     metadata, src/cv.py to_target; default: the targets stored in the runs;
+     --by-grade: also the Good + Average and the Bad yield maps separately, grades of the raw metadata in
+     <work>/lstm/field_audit.parquet, scripts/LSTM/24_data_audit.py)
 
 Folds, scores and the 10-field minimum: src/cv.py, src/splitting.py (CV_YEARS, CV_MIN_FIELDS). Ensemble predictions
 only. Switzerland is left out of the doc and the console (CLAUDE.md); the visualizer shows it.
@@ -28,6 +30,30 @@ def fmt(x, spec=".2f") -> str:
     return "–" if pd.isna(x) else format(x, spec)
 
 
+def subset_table(F: dict, configs: list[str], ref: str, role: str, col: str, subs: list[tuple[str, object]]) -> list[str]:
+    """Table rows: each config scored on the field-years with F[..][col] == value, per subset, paired vs ref on the
+    same subset."""
+    L = ["| config | fields | median group R² | median cell R² | pooled rRMSE % | group R² vs ref | "
+         "cell R² vs ref | cell rRMSE vs ref |", "|---|---|---|---|---|---|---|---|"]
+    for sub, keep in subs:
+        Gs, Cs = {}, {}
+        for c in configs + [ref]:
+            Gs[c], Cs[c] = scores(F[c, role][F[c, role][col] == keep])
+        for c in configs:
+            s = summary(F[c, role][F[c, role][col] == keep])
+            cmp = ["–"] * 3
+            if c != ref:
+                cmp = []
+                for tab, keys, met, sp in ((Gs, ["country", "crop"], "r2", "+.2f"),
+                                           (Cs, ["country", "crop", "year"], "r2", "+.2f"),
+                                           (Cs, ["country", "crop", "year"], "rrmse", "+.1f")):
+                    d, nb, n = paired(tab[c], tab[ref], met, keys)
+                    cmp.append(f"{fmt(d, sp)} ({nb} / {n})")
+            L.append(f"| `{c}` | {sub} | {fmt(s['group_r2'], '+.2f')} | {fmt(s['cell_r2'], '+.2f')} | "
+                     f"{fmt(s['pooled_rrmse'], '.1f')} | " + " | ".join(cmp) + " |")
+    return L
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--configs", nargs="+", required=True)
@@ -36,6 +62,8 @@ def main() -> None:
     ap.add_argument("--title", default="Cross-validation over years")
     ap.add_argument("--note", default="", help="extra header text: what is new")
     ap.add_argument("--seen", action="store_true", help="also score new and seen fields separately (cv.mark_seen)")
+    ap.add_argument("--by-grade", action="store_true",
+                    help="also the Good + Average and the Bad yield maps separately (raw metadata grade)")
     ap.add_argument("--target", choices=["stored", "map", "reported"], default="stored",
                     help="field target: as stored in the runs (default), the map mean, or the reported field yield")
     ap.add_argument("--out", required=True)
@@ -44,6 +72,10 @@ def main() -> None:
     runs = load_paths()["work_dir"] / "lstm" / "runs"
     years = CV_YEARS[args.scope]
 
+    grade = None
+    if args.by_grade:
+        au = pd.read_parquet(load_paths()["work_dir"] / "lstm" / "field_audit.parquet", columns=["yieldmap_quality"])
+        grade = au["yieldmap_quality"]
     F, G, C, S = {}, {}, {}, {}
     for c in dict.fromkeys(args.configs + [ref]):
         dirs = fold_dirs(runs / c, args.scope)
@@ -53,6 +85,9 @@ def main() -> None:
                 F[c, role] = to_target(F[c, role], args.target)
             if args.seen:
                 F[c, role] = mark_seen(F[c, role], args.scope)
+            if grade is not None:
+                F[c, role] = F[c, role].assign(
+                    bad=F[c, role]["field_year"].astype(str).map(grade).eq("Bad").to_numpy())
             G[c, role], C[c, role] = scores(F[c, role])
             S[c, role] = summary(F[c, role])
         print(f"{c}: folds {', '.join(dirs) or 'none'}", flush=True)
@@ -81,26 +116,16 @@ def main() -> None:
                   f"New = the field-year's physical field is not in the fold's training set (target scenario: new "
                   f"fields); seen = the same land is in training in another year. {int((~f0['seen']).sum())} new and "
                   f"{int(f0['seen'].sum())} seen field-years; only cells with ≥ {CV_MIN_FIELDS} fields of the subset "
-                  "count. Paired columns vs the reference on the same subset.", "",
-                  "| config | fields | median group R² | median cell R² | pooled rRMSE % | group R² vs ref | "
-                  "cell R² vs ref | cell rRMSE vs ref |", "|---|---|---|---|---|---|---|---|"]
-            for sub, keep in (("new", False), ("seen", True)):
-                Gs, Cs = {}, {}
-                for c in args.configs + [ref]:
-                    Gs[c], Cs[c] = scores(F[c, role][F[c, role]["seen"] == keep])
-                for c in args.configs:
-                    fs = F[c, role][F[c, role]["seen"] == keep]
-                    s = summary(fs)
-                    cmp = ["–"] * 3
-                    if c != ref:
-                        cmp = []
-                        for tab, keys, met, sp in ((Gs, ["country", "crop"], "r2", "+.2f"),
-                                                   (Cs, ["country", "crop", "year"], "r2", "+.2f"),
-                                                   (Cs, ["country", "crop", "year"], "rrmse", "+.1f")):
-                            d, nb, n = paired(tab[c], tab[ref], met, keys)
-                            cmp.append(f"{fmt(d, sp)} ({nb} / {n})")
-                    L.append(f"| `{c}` | {sub} | {fmt(s['group_r2'], '+.2f')} | {fmt(s['cell_r2'], '+.2f')} | "
-                             f"{fmt(s['pooled_rrmse'], '.1f')} | " + " | ".join(cmp) + " |")
+                  "count. Paired columns vs the reference on the same subset.", ""]
+            L += subset_table(F, args.configs, ref, role, "seen", [("new", False), ("seen", True)])
+        if grade is not None:
+            f0 = F[ref, role]
+            L += ["", f"## {role}: Good + Average vs Bad yield maps", "",
+                  f"Grade = the expert yieldmap_quality of the raw metadata. {int((~f0['bad']).sum())} Good + Average "
+                  f"and {int(f0['bad'].sum())} Bad field-years; only cells with ≥ {CV_MIN_FIELDS} fields of the "
+                  "subset count, so the Bad rows rest on few groups. Paired columns vs the reference on the same "
+                  "subset.", ""]
+            L += subset_table(F, args.configs, ref, role, "bad", [("Good + Average", False), ("Bad", True)])
         L += ["", f"## {role}: overview", "",
               f"Paired columns: median over the common groups (cells) of the difference to `{ref}`, with the number "
               "better.", "",
