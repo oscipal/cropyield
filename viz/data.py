@@ -396,7 +396,8 @@ MODEL_FAMILIES = {
                                   "wv_1d_aug_scenes", "wv_base_aug_fz", "wv_base_aug_fz_s2"],
     "Cross-validation (World)": ["cv_1d_aug", "cv_1d_aug_fz", "cv_1d_aug_fz_s2", "cv_base_aug_fz",
                                  "cv_1d_aug_strong_fz", "cv_1d_aug_smanom_fz", "cv_1d_aug_fl_fz",
-                                 "cv_1d_aug_latlon_fz", "cv_1d_aug_nopatchy_fz", "cv_1d_aug_rep_fz"],
+                                 "cv_1d_aug_latlon_fz", "cv_1d_aug_nopatchy_fz", "cv_1d_aug_rep_fz",
+                                 "cv_1d_aug_nobad_fz", "cv_1d_aug_rep_nobad_fz"],
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
 }
@@ -456,6 +457,8 @@ VARIANT_NOTES = {
                            "one-hot; can memorise land seen in other years (score new fields).",
     "cv_1d_aug_nopatchy_fz": "cv_1d_aug_fz trained without the patchy yield maps (> 20 % of the footprint in "
                              "missing patches ≥ 0.25 ha; mostly Uruguay); val / test keep all fields.",
+    "cv_1d_aug_nobad_fz": "cv_1d_aug_fz trained without the yield maps graded Bad in the raw metadata (332 field-years; train_filters.drop_quality); val / test keep all fields; map-mean target.",
+    "cv_1d_aug_rep_nobad_fz": "cv_1d_aug_rep_fz (maps rescaled to the reported field yield) trained without the yield maps graded Bad; val / test keep all fields.",
     "cv_1d_aug_rep_fz": "cv_1d_aug_fz with every yield map rescaled to the field yield reported in the raw metadata "
                         "(train, val and test; Uruguay keeps its maps). Its targets differ from the other runs, so "
                         "compare it via docs/results_cv_reported.md (all runs scored on the reported yield).",
