@@ -27,7 +27,7 @@ if cfgs.empty:
     st.info("No cross-validation run yet (no world__cv<year>__all folder).")
     st.stop()
 
-TARGETS = {"map": "map mean", "reported": "reported yield", "stored": "as trained"}
+TARGETS = data.CV_TARGETS
 c1, c2, c3, c4, c5 = st.columns([3, 1, 2, 2, 2.4])
 shown = c1.multiselect("Setups", list(cfgs["config"]), key="cv_cfgs",
                        default=[c for c in cfgs["config"] if not c.startswith("cv_1d_hp_")])  # tuning: Tuning page

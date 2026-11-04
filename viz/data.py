@@ -1027,6 +1027,48 @@ def cv_field_preds(config: str, role: str, scope: str = "world", target: str = "
     return f if target == "stored" or f.empty else cv.to_target(f, target)
 
 
+CV_TARGETS = {"map": "map mean", "reported": "reported yield", "stored": "as trained"}
+CV_SPLIT = "world/cv/all"      # pseudo split of the Results page: all CV folds of a config pooled
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def results_cv(field_set: str, role: str, configs: tuple[str, ...], target: str = "map",
+               kind: str = "ensemble") -> pd.DataFrame:
+    """results_long()-style rows of the CV configs for the Results page: ensemble field scores per country x crop over
+    the pooled CV years (src.cv.scores, cells with >= CV_MIN_FIELDS field-years, as on the Cross-validation page) and
+    over all those fields ("all"), on all / new / seen field-years (src.cv.mark_seen), scored against `target`
+    (CV_TARGETS); split = CV_SPLIT. kind "ensemble" or "m<i>" (member i alone). No pixel scores."""
+    from src.splitting import CV_MIN_FIELDS
+    done = set(cv_configs()["config"])
+    rows = []
+    for c in configs:
+        if c not in done:
+            continue
+        f = cv_field_preds(c, role, target=target, pred="pred" if kind == "ensemble" else f"pred_{kind}")
+        if f.empty:
+            continue
+        if field_set != "all":
+            f = cv.mark_seen(f)
+            f = f[f["seen"] == (field_set == "seen")]
+        groups, _ = cv.scores(f)
+        k = f[f.groupby(["country", "crop", "year"])["field_year"].transform("size") >= CV_MIN_FIELDS]
+        if k.empty:
+            continue
+        mean = k.groupby(["country", "crop"])["target"].mean()
+        allg = cv._scores(k)
+        for g in [None, *groups.itertuples()]:
+            country, crop = (None, None) if g is None else (g.country, g.crop)
+            s = allg if g is None else g
+            m = k["target"].mean() if g is None else mean[(country, crop)]
+            rows.append({"config": c, "split": CV_SPLIT, "scope": "world", "method": "cv", "split_crop": "all",
+                         "kind": kind, "set": role, "group": "all" if g is None else f"{country}|{crop}",
+                         "country": country, "crop": crop, "n_members": None, "finished": None,
+                         "field_r2": s.r2, "field_rmse": s.rrmse / 100 * m, "field_rrmse": s.rrmse,
+                         "pixel_r2": np.nan, "pixel_rmse": np.nan, "n_fields": int(s.n_fields), "n_pixels": np.nan,
+                         "n_years": k["year"].nunique() if g is None else g.n_years})
+    return pd.DataFrame(rows)
+
+
 @st.cache_data(ttl=600)
 def field_audit() -> pd.DataFrame | None:
     """Per-field audit table of scripts/LSTM/24_data_audit.py (raw metadata: quality grade, reported yield; map mean,

@@ -33,16 +33,27 @@ arch = st.segmented_control("Model", archs, default="ConvLSTM" if "ConvLSTM" in 
 S_arch = S[S["architecture"] == arch].reset_index(drop=True)
 
 c1, c2, c3, c4 = st.columns([1, 1, 1.6, 1.3])
-method = c1.segmented_control("Method", ["loyo", "loro"], default="loyo", format_func=str.upper,
-                              key="res_method") or "loyo"
+method = c1.segmented_control("Method", ["loyo", "loro", "cv"], default="loyo", format_func=str.upper,
+                              key="res_method", help="LOYO / LORO: one held-out split each. CV: cross-validation "
+                                                     "over the years 2018–2023, all folds of a setup pooled.") or "loyo"
 methods = [method]
+is_cv = method == "cv"
+cv_cfgs = [c for c in S_arch["config"] if c in set(data.cv_configs()["config"])]
+if is_cv and not cv_cfgs:
+    st.info(f"No cross-validation run of the {arch} yet (CV runs: "
+            f"{', '.join(sorted(set(S.loc[S['config'].isin(data.cv_configs()['config']), 'architecture'])))}).")
+    st.stop()
 role = c2.segmented_control("Set", ["val", "test"], default="val", key="res_role") or "val"
 fset = c3.segmented_control("Fields", list(data.FIELD_SETS), default="all", key="res_fset",
                             format_func=data.FIELD_SETS.get) or "all"
 metric = c4.selectbox("Metric", list(METRICS), format_func=METRICS.get, key="res_metric",
                       help="R²: higher is better. RMSE (t/ha) and rRMSE (RMSE in % of the subset's mean observed "
                            "field yield): lower is better.")
-avail = set(res.loc[res["config"].isin(S_arch["config"]) & (res["method"] == method), "scope"])
+if is_cv and not metric.startswith("field"):
+    st.info("CV runs are scored on field means only (pooled over the folds); choose a field metric.")
+    st.stop()
+avail = ({"world"} if is_cv else
+         set(res.loc[res["config"].isin(S_arch["config"]) & (res["method"] == method), "scope"]))
 present_scopes = [s for s in REGIONS if s in avail] or [s for s in REGIONS if s in set(res["scope"])]
 # one choice: World holds the same fields as Europe + South America, so mixing it with them would count groups twice
 region_opts = {}
@@ -58,14 +69,28 @@ min_fields = 5   # country x crop subsets with fewer fields are left out (R² is
 
 KIND_LABELS = {"single": "one model (member mean)", "ensemble": "ensemble"}
 with st.expander("More options"):
-    n_mem = int(S_arch["n_members"].max() or 1)
-    kinds = ["single", "ensemble"] + [f"m{i}" for i in range(n_mem)]
-    kind = st.segmented_control(
-        "Score of", kinds, default="ensemble", key="res_kind",
-        format_func=lambda k: KIND_LABELS.get(k) or f"model {int(k[1:]) + 1}",
-        help="One model = the members' average score; ensemble = the averaged prediction; model i = member i alone "
-             "(its own random seed). Setups with fewer members have no point for the higher model numbers.") \
-        or "ensemble"
+    if is_cv:                                # pooled over the folds (src/cv.py); no member-mean score
+        kind = st.segmented_control(
+            "Score of", ["ensemble"] + [f"m{i}" for i in range(5)], default="ensemble", key="res_cv_kind",
+            format_func=lambda k: KIND_LABELS.get(k) or f"model {int(k[1:]) + 1}",
+            help="Ensemble = the averaged prediction of the 5 models; model i = member i alone in every fold.") \
+            or "ensemble"
+        target = st.segmented_control(
+            "Scored against", list(data.CV_TARGETS), default="map", format_func=data.CV_TARGETS.get,
+            key="res_cv_target", help="Field target of the score: the map mean (as all runs except cv_1d_aug_rep_fz "
+                                      "were trained), the reported field yield of the raw metadata (Uruguay and a few "
+                                      "Argentina soybean fields keep the map mean), or each run's own training "
+                                      "target (not comparable across that run). Cross-validation page: the same "
+                                      "switch.") or "map"
+    else:
+        n_mem = int(S_arch["n_members"].max() or 1)
+        kinds = ["single", "ensemble"] + [f"m{i}" for i in range(n_mem)]
+        kind = st.segmented_control(
+            "Score of", kinds, default="ensemble", key="res_kind",
+            format_func=lambda k: KIND_LABELS.get(k) or f"model {int(k[1:]) + 1}",
+            help="One model = the members' average score; ensemble = the averaged prediction; model i = member i "
+                 "alone (its own random seed). Setups with fewer members have no point for the higher model "
+                 "numbers.") or "ensemble"
     o3, o4 = st.columns([3, 1.4])
     exps = list(dict.fromkeys(S_arch["experiment"]))
     sel_exps = o3.pills("Experiment", exps, selection_mode="multi", default=exps, key=f"res_exps_{arch}")
@@ -78,6 +103,12 @@ st.caption("Every model is trained on all crops and countries of a region togeth
            "country × crop subsets (≥ 5 fields). Setups are compared on **val and test** side by side, on the "
            "**ensemble** score (the averaged prediction of the members, the model that would be used); *one model* "
            "(More options) = the members' average score, comparable between 2-member screenings and 5-member runs.")
+if is_cv:
+    st.caption("**CV**: each setup's 6 folds pooled (test years 2018–2023, val = the next year), so every CV year is "
+               "scored once as test and once as val by a model that never saw it. Score per country × crop over the "
+               "pooled years, only country × crop × year cells with ≥ 10 fields, ensemble or one model (as on the "
+               "Cross-validation page; paired comparisons and per-year scores there). Seed noise of the paired "
+               "median ≈ ±0.02 R².")
 if fset != "all":
     st.caption("*New* = val / test field-years whose physical field (same land, other years) has no field-year in "
                "the split's train set; *seen* = it has one (scripts/loyo_eval.py). Scores are recomputed from the "
@@ -105,7 +136,13 @@ def filt(d: pd.DataFrame, subsets: bool, k: str | None = None) -> pd.DataFrame:
 
 
 BASELINE = "peak_ndvi"    # drawn as a horizontal line in both charts, scored under the same filters
-if fset == "all":
+if is_cv:
+    with st.spinner(f"Pooling the CV folds of {len(cv_cfgs)} setups ..."):
+        base = data.results_cv(fset, role, tuple(cv_cfgs), target, kind)
+    if base.empty:
+        st.info(f"No CV setup has a group with ≥ 10 {fset} fields per year under these filters.")
+        st.stop()
+elif fset == "all":
     base = res
 else:                                                      # recomputed from preds_<role>.parquet, first load is slow
     runs = data.list_runs().query("done")
@@ -158,7 +195,8 @@ def bl_line(f: go.Figure, d: pd.DataFrame) -> bool:
 def bl_note(drawn: bool, where: str) -> str:
     if drawn:
         return f"; dark dashed line = the peak-NDVI baseline ({BASELINE}), median over {where} under the same filters"
-    why = f"no run on {', '.join(bl_missing)}" if bl_missing else "no subset under these filters"
+    why = ("no CV run of it" if is_cv else f"no run on {', '.join(bl_missing)}" if bl_missing
+           else "no subset under these filters")
     return f"; no peak-NDVI baseline line ({why})"
 
 
@@ -170,14 +208,17 @@ shown["n_subsets"] = shown["config"].map(n_sub).fillna(0).astype(int)
 if (shown["n_subsets"] > 0).any():   # setups without a run under these filters (e.g. LOYO screenings on World) drop out
     shown = shown[shown["n_subsets"] > 0].reset_index(drop=True)
 tt = data.train_times()
-tt = tt[tt["split"].isin(keep)].groupby("config")["train_s"].sum()   # same splits as the score
+tt_splits = {s for s in tt["split"] if s.split("/")[1].startswith("cv")} if is_cv else keep
+tt = tt[tt["split"].isin(tt_splits)].groupby("config")["train_s"].sum()   # same splits as the score
 
 
 def fmt_time(s: float) -> str:
     return "–" if pd.isna(s) else f"{s / 3600:.1f} h" if s >= 3600 else f"{s / 60:.0f} min"
 
 
-shown["train_txt"] = [f"{fmt_time(tt.get(c))} training on {len(keep)} split(s)" for c in shown["config"]]
+shown["train_txt"] = [f"{fmt_time(tt.get(c))} training on "
+                      + (f"{int(n)} CV folds" if is_cv else f"{len(keep)} split(s)")
+                      for c, n in zip(shown["config"], shown["splits"])]
 shown["label"] = [f"{i + 1}. {c}" for i, c in enumerate(shown["config"])]
 best = shown["score"].cummax() if higher else shown["score"].cummin()
 
@@ -234,7 +275,8 @@ if clicked and clicked != st.session_state.get(f"res_last_click_{arch}"):
     st.session_state[f"res_last_click_{arch}"] = clicked
     st.session_state[cfg_key] = clicked
     st.rerun()
-splits_txt = ", ".join(sorted(keep)) if len(keep) <= 8 else f"{len(keep)} splits"
+splits_txt = ("the 6 CV folds pooled" if is_cv else ", ".join(sorted(keep)) if len(keep) <= 8
+              else f"{len(keep)} splits")
 st.caption(f"Each point: median {METRICS[metric]} over the country × crop subsets that pass the filters "
            f"({'splits common to all shown setups: ' if common else 'splits: '}{splits_txt or '–'}), in the order "
            f"the setups were first run. ◆ = screening (2 models, for choosing on val), ● = final run (5 models), "
