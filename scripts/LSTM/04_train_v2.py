@@ -293,7 +293,7 @@ def add_daily(X: dict, idx: dict, meta: pd.DataFrame, names: list[str], spec) ->
 
 TIME_OPTIONS = ("align", "season")                                 # applied to train, val and test
 FILTER_OPTIONS = ("edge_buffer_m", "min_observed", "countries", "crops", "years",
-                  "max_large_patch_share")   # inputs.train_filters only
+                  "max_large_patch_share", "drop_quality")   # inputs.train_filters only
 
 
 def loader_inputs(split_name: str, inputs: dict, patch: int | None):
@@ -317,6 +317,15 @@ def loader_inputs(split_name: str, inputs: dict, patch: int | None):
         filters["exclude_fields"] = list(fp.index[fp["large_share"] > filters.pop("max_large_patch_share")])
         print(f"  train_filters: {len(filters['exclude_fields'])} field-years with large missing patches excluded "
               "from training", flush=True)
+    if "drop_quality" in filters:
+        # drop training field-years whose yield map has one of these expert grades (raw metadata yieldmap_quality:
+        # Good / Average / Bad, <work>/lstm/field_audit.parquet from scripts/LSTM/24_data_audit.py; Switzerland is
+        # not in it and is never dropped)
+        drop = set(filters.pop("drop_quality"))
+        au = pd.read_parquet(load_paths()["work_dir"] / "lstm" / "field_audit.parquet", columns=["yieldmap_quality"])
+        bad = list(au.index[au["yieldmap_quality"].isin(drop)])
+        print(f"  train_filters: {len(bad)} field-years graded {sorted(drop)} excluded from training", flush=True)
+        filters["exclude_fields"] = sorted(set(filters.get("exclude_fields", [])) | set(bad))
     sc = fit_scaler(split=split_name, role="train", **common, **filters)
     X, rows, d0 = {}, {}, None
     for r in (0, 1, 2):
