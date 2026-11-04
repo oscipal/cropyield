@@ -2,8 +2,10 @@
 (src/cv.py; doc: scripts/LSTM/22_cv_report.py)."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 import data
@@ -39,6 +41,8 @@ kind = c5.segmented_control("Score of", list(KINDS), default="pred", format_func
                                  "in every fold.") or "pred"
 if not shown:
     st.stop()
+if st.session_state.get("cv_ref_click") in shown:   # a click on the chart below (widget state is set before the widget)
+    st.session_state["cv_ref"] = st.session_state.pop("cv_ref_click")
 ref = c3.selectbox("Compare with", shown, key="cv_ref")
 st.caption("**Scored against**: the field value every setup is compared with. *Map mean* = mean of the yield map's "
            "pixels (the usual label); *reported yield* = the field yield given in the raw metadata (all fields except "
@@ -60,10 +64,67 @@ G, C = {}, {}
 for c in shown:
     G[c], C[c] = cv.scores(F[c])
 
+S = {c: cv.summary(F[c]) for c in shown}
+
+# ---------------------------------------------------------------- score development (as on the Results page)
+st.subheader(f"How the score developed ({role})")
+DEV = {"group_r2": "median group R²", "cell_r2": "median cell R²", "group_rrmse": "median group rRMSE (%)",
+       "pooled_rrmse": "pooled rRMSE (%)"}
+dev = st.segmented_control("Score", list(DEV), default="group_r2", format_func=DEV.get, key="cv_dev") or "group_r2"
+higher = dev.endswith("r2")
+first = data.setups().set_index("config")["first"] if not data.setups().empty else pd.Series(dtype=float)
+d = pd.DataFrame({"config": shown, "score": [S[c][dev] for c in shown], "folds": [S[c]["folds"] for c in shown],
+                  "n_groups": [S[c]["n_groups"] for c in shown], "n_cells": [S[c]["n_cells"] for c in shown],
+                  "experiment": [data.family_of(c) for c in shown],
+                  "desc": [(data.config_info(c)["desc"] or data.config_info(c)["header"])[:120] for c in shown],
+                  "first": [first.get(c, np.inf) for c in shown]})
+d = d.sort_values("first", kind="stable").reset_index(drop=True)
+d["label"] = [f"{i + 1}. {c}" for i, c in enumerate(d["config"])]
+d["complete"] = d["folds"] >= len(YEARS)
+best = d["score"].cummax() if higher else d["score"].cummin()
+fig = go.Figure()
+fig.add_scatter(x=d["label"], y=d["score"], mode="lines", line=dict(color="#bbb", width=1), hoverinfo="skip",
+                showlegend=False, connectgaps=True)
+fig.add_scatter(x=d["label"], y=best, mode="lines", line=dict(color="#555", width=1.5, dash="dot", shape="hv"),
+                name="best so far", hoverinfo="skip")
+exps = list(dict.fromkeys(d["experiment"]))
+for i, e in enumerate(exps):
+    s = d[d["experiment"] == e]
+    col = plots.OKABE_ITO[i % len(plots.OKABE_ITO)]
+    fig.add_scatter(
+        x=s["label"], y=s["score"], mode="markers", name=e,
+        marker=dict(size=12, color=np.where(s["complete"], col, "white"),
+                    line=dict(width=np.where(s["complete"], 1, 2.5), color=np.where(s["complete"], "white", col))),
+        customdata=np.c_[s["config"], s["folds"], s["n_groups"], s["n_cells"], s["desc"]],
+        hovertemplate="<b>%{customdata[0]}</b><br>" + DEV[dev] + " %{y:.2f}<br>%{customdata[1]} / " + str(len(YEARS))
+                      + " folds, %{customdata[2]} groups, %{customdata[3]} cells<br>%{customdata[4]}<extra></extra>")
+v = d["score"].dropna()
+b = d[d["score"] == (v.max() if higher else v.min())] if len(v) else d.iloc[0:0]
+fig.add_scatter(x=b["label"], y=b["score"], mode="markers", name="best", hoverinfo="skip",
+                marker=dict(symbol="star", size=20, color="#F0E442", line=dict(width=1.5, color="#333")))
+cur = d[d["config"] == ref]
+fig.add_scatter(x=cur["label"], y=cur["score"], mode="markers", name="compare with", hoverinfo="skip",
+                marker=dict(size=22, color="rgba(0,0,0,0)", line=dict(width=3, color="#D55E00")))
+fig.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0), yaxis_title=f"{DEV[dev]} ({role}, {KINDS[kind]})",
+                  xaxis=dict(tickangle=-35), legend=dict(orientation="h", y=1.12), clickmode="event+select")
+ev = st.plotly_chart(fig, width="stretch", on_select="rerun", selection_mode="points", key="cv_dev_plot")
+pts = (ev.selection.points if ev and ev.selection else []) or []
+clicked = next((p["customdata"][0] for p in pts if p.get("customdata")), None)
+if clicked and clicked != st.session_state.get("cv_last_click"):
+    st.session_state["cv_last_click"] = clicked
+    st.session_state["cv_ref_click"] = clicked
+    st.rerun()
+st.caption(f"Each point: one setup scored on its {len(YEARS)} CV folds pooled, against the "
+           f"{TARGETS[target]}, in the order the setups were first run; colour = experiment, hollow = not all folds "
+           "done yet (scored on fewer years), ★ = the best, orange ring = the *Compare with* setup (click a point to "
+           "make it that). The median over 9 groups moves by about ±0.05 between near-equal runs (seed repeat "
+           "cv_1d_aug_fz vs _s2); the paired columns of the overview below are the comparison. Add the tuning runs "
+           "under *Setups* to see them here.")
+
 # ---------------------------------------------------------------- overview
 rows = []
 for c in shown:
-    s = cv.summary(F[c])
+    s = S[c]
     row = {"setup": c, "folds": s["folds"], "median group R²": s["group_r2"], "median cell R²": s["cell_r2"],
            "median group rRMSE %": s["group_rrmse"], "pooled rRMSE %": s["pooled_rrmse"]}
     for tab, keys, met, name in ((G, ["country", "crop"], "r2", "group R² vs ref"),
