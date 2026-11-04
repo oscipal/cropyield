@@ -15,7 +15,7 @@ The repository contains
 3. **LSTM v2**, the paper LSTM with extra inputs, per-crop target scaling, field-balanced training,
    regularisation and a 5-member Deep Ensemble.
 
-Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`; so far `docs/results_cv_criterion.md`: stopping criterion on the 1-D model, `docs/results_cv_convlstm.md`: ConvLSTM vs 1-D, `docs/results_cv_addons.md`: add-ons on the 1-D model; year offsets diagnosed in `docs/year_offsets_screening.md`, `docs/results_cv_field_loss.md`: field-level loss, `docs/results_cv_tuning.md`: hyperparameter tuning, `docs/results_cv_latlon.md`: field location instead of country, `docs/results_cv_nopatchy.md`: training without the patchy maps, `docs/results_cv_reported.md` / `docs/results_cv_reported_maptarget.md`: maps rescaled to the reported field yield, scored on the reported yield / on the map means); missing patches in the yield maps vs the CV errors in `docs/patchy_fields_cv.md` (and on the visualizer's Patchy fields page); data audit of the yield labels (expert quality grades, map mean vs reported field yield, duplicates) in `docs/data_audit.md` (and on the visualizer's Data audit page); also on the visualizer's homepage, its Cross-validation page (with a switch to score all setups on the map mean or the reported field yield) and its Tuning page (hyperparameter tuning as one plot).
+Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`; so far `docs/results_cv_criterion.md`: stopping criterion on the 1-D model, `docs/results_cv_convlstm.md`: ConvLSTM vs 1-D, `docs/results_cv_addons.md`: add-ons on the 1-D model; year offsets diagnosed in `docs/year_offsets_screening.md`, `docs/results_cv_field_loss.md`: field-level loss, `docs/results_cv_tuning.md`: hyperparameter tuning, `docs/results_cv_latlon.md`: field location instead of country, `docs/results_cv_nopatchy.md`: training without the patchy maps, `docs/results_cv_nobad.md` / `docs/results_cv_rep_nobad.md`: training without the maps graded Bad, on the map / reported-yield target, `docs/results_cv_reported.md` / `docs/results_cv_reported_maptarget.md`: maps rescaled to the reported field yield, scored on the reported yield / on the map means); missing patches in the yield maps vs the CV errors in `docs/patchy_fields_cv.md` (and on the visualizer's Patchy fields page); data audit of the yield labels (expert quality grades, map mean vs reported field yield, duplicates) in `docs/data_audit.md` (and on the visualizer's Data audit page); also on the visualizer's homepage, its Cross-validation page (with a switch to score all setups on the map mean or the reported field yield) and its Tuning page (hyperparameter tuning as one plot).
 
 ## Setup
 
@@ -44,7 +44,7 @@ configs/
   world_variants/         base model (convlstm_base, World LOYO) + one change each: edge, 1d, wxdaily, sm, smanom,
                           gdd, scenes; base_aug, 1d_aug (+ _s2, _scenes); base_aug_fz (+ _s2): early stopping on
                           the field-level criterion (.claude/plans/world_variants.md)
-  cv/                     cross-validation over years (6 folds world/cv<year>/all): 1d_aug (+ _fz, _fz_s2, _strong_fz, _smanom_fz, _fl_fz, _latlon_fz, _nopatchy_fz, _rep_fz: maps rescaled to the reported field yield), base_aug_fz (ConvLSTM); hp/ = tuning of 1d_aug_fz, one change per config
+  cv/                     cross-validation over years (6 folds world/cv<year>/all): 1d_aug (+ _fz, _fz_s2, _strong_fz, _smanom_fz, _fl_fz, _latlon_fz, _nopatchy_fz, _rep_fz: maps rescaled to the reported field yield, _nobad_fz / _rep_nobad_fz: trained without the maps graded Bad), base_aug_fz (ConvLSTM); hp/ = tuning of 1d_aug_fz, one change per config
                           (.claude/plans/cross_validation.md)
   field_image_s2.yaml     field-image model (temporal encoder + U-Net over the whole field)
 scripts/
@@ -124,6 +124,8 @@ docs/
   results_cv_latlon.md            cross-validation: field lat / lon instead of country, new vs seen fields
   patchy_fields_cv.md             missing patches in the yield maps and how they affect the CV errors (23_patchy_fields.py)
   results_cv_nopatchy.md          cross-validation: the 1-D model trained without the patchy yield maps
+  results_cv_nobad.md             cross-validation: the 1-D model trained without the maps graded Bad (scored by grade)
+  results_cv_rep_nobad.md         cross-validation: the same on the reported-yield target (scored on the reported yield)
   results_cv_reported.md          cross-validation: maps rescaled to the reported field yield, all runs scored on the reported yield
   results_cv_reported_maptarget.md  the same runs scored on the map means
   data_audit.md                   data audit of the yield labels: quality grades, map mean vs reported field yield, duplicates (24_data_audit.py)
@@ -146,14 +148,18 @@ ssh -L 8501:localhost:8501 pf-pc37.ethz.ch       # on your laptop, then open htt
 ```
 It reads only derived files in `work_dir` (memmaps sliced per field) and binds to localhost only: the data holds
 exact field locations, do not expose or host it.
-The Results page scores setups on the ensemble by default and has a **Training curves and diagnostics** dropdown per
-setup:
+The Results page scores setups on the ensemble by default; its Method switch has LOYO, LORO and **CV** (all
+cross-validation runs, incl. the hyperparameter tuning, each scored on its 6 folds pooled as on the
+Cross-validation page; field scores only; ensemble or one model, map mean or reported yield as target under More options). It has a
+**Training curves and diagnostics** dropdown per setup:
 - loss curves per model, with the epoch that early stopping kept;
 - single models vs ensemble per country × crop;
 - predicted vs observed field means.
 
-The **Cross-validation** page pools the CV folds of each setup (test or val): per-setup overview with paired
-differences, scores per country × crop and year, and per country × crop over all CV years.
+The **Cross-validation** page pools the CV folds of each setup (test or val): a score-development chart as on the
+Results page (one point per setup in run order, best so far, click a point to compare with it), a *Score of* switch
+(ensemble or one of the 5 models alone), per-setup overview
+with paired differences, scores per country × crop and year, and per country × crop over all CV years.
 
 ## Pipeline
 
