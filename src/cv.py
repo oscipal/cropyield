@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from src.splitting import CV_MIN_FIELDS, CV_YEARS
 
@@ -43,11 +44,15 @@ def fold_dirs(config_dir: Path, scope: str = "world") -> dict[str, Path]:
     return dict(sorted(out.items()))
 
 
-def field_preds(dirs: dict[str, Path], role: str, drop_countries: tuple[str, ...] = ()) -> pd.DataFrame:
-    """Field-mean target and ensemble prediction of every fold's val or test set, with the fold year."""
+def field_preds(dirs: dict[str, Path], role: str, drop_countries: tuple[str, ...] = (), pred: str = "pred") -> pd.DataFrame:
+    """Field-mean target and ensemble prediction of every fold's val or test set, with the fold year. pred = "pred_m<i>"
+    takes ensemble member i alone instead (as column `pred`); folds without that column are left out."""
     parts = []
     for y, d in dirs.items():
-        p = pd.read_parquet(d / f"preds_{role}.parquet", columns=COLS)
+        f = d / f"preds_{role}.parquet"
+        if pred != "pred" and pred not in pq.ParquetFile(f).schema_arrow.names:
+            continue
+        p = pd.read_parquet(f, columns=[c for c in COLS if c != "pred"] + [pred]).rename(columns={pred: "pred"})
         p = p[~p["country"].astype(str).isin(drop_countries)]
         f = p.groupby(["country", "crop", "year", "field_year"], observed=True)[["target", "pred"]].mean()
         parts.append(f.reset_index().assign(fold=y))

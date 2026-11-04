@@ -26,12 +26,17 @@ if cfgs.empty:
     st.stop()
 
 TARGETS = {"map": "map mean", "reported": "reported yield", "stored": "as trained"}
-c1, c2, c3, c4 = st.columns([3, 1, 2, 2])
+c1, c2, c3, c4, c5 = st.columns([3, 1, 2, 2, 2.4])
 shown = c1.multiselect("Setups", list(cfgs["config"]), key="cv_cfgs",
                        default=[c for c in cfgs["config"] if not c.startswith("cv_1d_hp_")])  # tuning: Tuning page
 role = c2.segmented_control("Set", ["test", "val"], default="test", key="cv_role") or "test"
 target = c4.segmented_control("Scored against", list(TARGETS), default="map", format_func=TARGETS.get,
                               key="cv_target") or "map"
+KINDS = {"pred": "ensemble", **{f"pred_m{i}": f"model {i + 1}" for i in range(5)}}
+kind = c5.segmented_control("Score of", list(KINDS), default="pred", format_func=KINDS.get, key="cv_kind",
+                            help="Ensemble = the averaged prediction of a setup's 5 models (the default and the score "
+                                 "of the docs); model i = member i alone (seed = config seed + 1000 × (i − 1)), "
+                                 "in every fold.") or "pred"
 if not shown:
     st.stop()
 ref = c3.selectbox("Compare with", shown, key="cv_ref")
@@ -46,7 +51,11 @@ prog = cfgs[cfgs["config"].isin(shown)].assign(
        "folds started": lambda d: d["started"].map(", ".join)})[["config", "folds done", "folds started"]]
 st.dataframe(prog, hide_index=True, width="content")
 
-F = {c: data.cv_field_preds(c, role, target=target) for c in shown}
+F = {c: data.cv_field_preds(c, role, target=target, pred=kind) for c in shown}
+if kind != "pred":
+    st.caption(f"Showing **{KINDS[kind]}** alone (one member per fold, no averaging): expect lower and noisier scores "
+               "than the ensemble. A member number is just a seed: model 1 of one setup has no special relation to "
+               "model 1 of another.")
 G, C = {}, {}
 for c in shown:
     G[c], C[c] = cv.scores(F[c])
@@ -66,7 +75,7 @@ for c in shown:
             d, nb, n = cv.paired(tab[c], tab[ref], met, keys)
             row[name] = "–" if not n else f"{d:+.{2 if met == 'r2' else 1}f} ({nb} / {n})"
     rows.append(row)
-st.subheader(f"Overview ({role})")
+st.subheader(f"Overview ({role}, {KINDS[kind]})")
 st.dataframe(pd.DataFrame(rows).style.format({"median group R²": "{:+.2f}", "median cell R²": "{:+.2f}",
                                                "median group rRMSE %": "{:.1f}", "pooled rRMSE %": "{:.1f}"},
                                               na_rep="–"), hide_index=True, width="stretch")
