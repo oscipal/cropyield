@@ -4,6 +4,8 @@ data:
   raw: /scratch2/oscipal/yieldsat/raw
   # SwissYield in YieldSAT format. Never inspect these files by hand (see CLAUDE.md); analysis goes through scripts/swissyield.
   swissyield: /scratch2/oscipal/swissyield
+  # CY-Bench v1.10 (Zenodo 17279151): raw/ zips + md5, data/ unzipped. Untrusted download: read only, Python with -I.
+  cybench: /scratch2/oscipal/cybench
 
 # Derived files (.npy, parquet, predictions). Must not be inside the data folders.
 work_dir: /scratch2/oscipal/yieldsat_work
