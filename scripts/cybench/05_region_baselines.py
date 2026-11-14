@@ -1,0 +1,547 @@
+"""CY-Bench region models on the whole world (plan .claude/plans/cybench.md, step 5; user, 2026-11-14: region models
+train on all CY-Bench countries at once, never on a subset such as AR / BR / DE alone): how well region yields can be
+predicted from the daily inputs of C1. Field-free; nothing here touches our fields. Results are not shown on the
+visualizer or reported until the user asks.
+
+    python -I scripts/cybench/05_region_baselines.py --methods trend ridge lstm_conv_reg_full --variants c_loc d_loc
+    python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full --variants d_loc --folds 2014 \
+        --members 1 --verbose                                                      # timing / loss per epoch
+    python -I scripts/cybench/05_region_baselines.py --report-only                 # rewrite the doc from the preds
+    python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full --variants c_loc --seed-offset 3 \
+        --tag _s1                                                                  # seed repeat (noise floor)
+
+Data: every usable CY-Bench crop x country, labels cleaned and shifted per docs/cybench_world_checks.md
+(src/cybench.py labels: yield > 0, our harvest-year axis, values above the cap or 3 x the unit median removed,
+harvest years with a full input window 2002-2023); daily features of src/cybench.py built once into
+<work_dir>/cybench/region_daily_world/.
+Folds: leave one year out over all years, for all countries at once; test year T, val year V = the next year
+(cyclic), both left out of training; every year is test once and val once; groups without training years in a fold
+are not predicted in it. Scored on the AR / BR / DE groups and on all groups with >= MIN_TEST_YEARS test years, all
+years and the CV years 2018-2023, val and test side by side.
+Target: deviation from the unit's trend (one slope per crop x country, one intercept per unit, fitted on the training
+years of the fold); trend = baseline method; the others predict the deviation, scaled by its SD per crop x country.
+Methods:
+    trend   the trend alone
+    ridge   per crop x country, ridge on 30-day means of the variant's daily features (17 windows; cumulative GDD at
+            the window end), alpha by 3-fold grouped CV over the training years
+    lstm    LSTMv2 (scripts/LSTM/lstm_v2.py) on the 510 daily steps, crop and country one-hot (+ location) as static
+            inputs, one model for all crop x country groups, group-balanced sampling of 32k region-years per epoch,
+            early stopping on the val year, MEMBERS seeds averaged (ensemble)
+Variants (inputs besides crop / country one-hot):
+    a      NDVI (+ observed flag)
+    b      a + raw daily weather: tavg, tmax, tmin, prec, rad
+    c      a + agronomic: gdd, cumulative gdd, kdd, frost, et0, wb, wb30, rad
+    d      a + the same as anomalies against the series' 2001-2017 climatology
+    cd_loc         indices and anomalies together (c + d inputs, cumulative GDD of both) + location
+    cw_loc         indices + raw tavg, tmax, tmin, prec (c + b inputs) + location
+    c_loconly      c_loc without the country one-hot: crop + location are the only static inputs (countries not
+           in CY-Bench, e.g. CH / UY, then need nothing new)
+    c_loc, d_loc   c / d + location of the unit, encoded with sin / cos (src/cybench.py location_encoding: point on
+           the unit sphere + sin / cos of lat and lon at 1, 4, 16 degree wavelengths; 15 static inputs)
+LSTM runs (method names):
+    lstm                as above
+    lstm_conv           + learned compression in front of the LSTM: Conv1d over time (CONV: 32 channels, 7-day
+                        kernel, stride 5 -> 102 steps), batch norm, ReLU, dropout; inputs stay daily
+    lstm_conv_reg       + regularisation against memorising years (REG): dropout 0.4, weight decay 1e-3, and in
+                        training Gaussian noise (0.1 SD) on the standardised inputs, a random shift of the window by
+                        +-10 days, NDVI scaled by U(0.75, 1.25) and offset by N(0, 0.1) (standardised units)
+    lstm_conv_reg_full  as lstm_conv_reg, but every epoch is one full pass over all training region-years (no
+                        subsampling); balancing moves into the loss: weight 1 / sqrt(region-years of the group),
+                        normalised to mean 1 (the val loss weights the groups by sqrt of their size alike)
+    lstm_conv_reg_full_big   as lstm_conv_reg_full, larger: LSTM 128 units, conv 64 channels, head 128
+    lstm_conv_reg_3v    + early stopping on three val years (the next three, cyclic; all left out of training)
+Outputs: <work_dir>/cybench/baselines_world/<method>_<variant>.parquet (role, fold, series, crop, country, adm_id,
+year, obs, trend, pred), docs/cybench_baselines_world.md (val and test side by side).
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "LSTM"))
+from src import cybench as cb  # noqa: E402
+from src.config import REPO_ROOT, load_paths  # noqa: E402
+
+LSTMv2 = importlib.import_module("lstm_v2").LSTMv2
+
+PAIRS = [(c, cc) for c in ("maize", "wheat") for cc in ("AR", "BR", "DE")]   # our groups, scored separately
+NDVI = ["ndvi", "ndvi_obs"]
+VARIANTS = {
+    "a": (NDVI, None, False),
+    "b": (NDVI + cb.WEATHER, None, False),
+    "c": (NDVI + cb.AGRO + ["rad"], "gdd", False),
+    "d": (NDVI + cb.ANOM, "gdd_a", False),
+    "c_loc": (NDVI + cb.AGRO + ["rad"], "gdd", True),
+    "c_loconly": (NDVI + cb.AGRO + ["rad"], "gdd", True),   # as c_loc without the country one-hot (NO_COUNTRY)
+    "cd_loc": (NDVI + cb.AGRO + ["rad"] + cb.ANOM, ("gdd", "gdd_a"), True),
+    "cw_loc": (NDVI + cb.AGRO + ["rad", "tavg", "tmax", "tmin", "prec"], "gdd", True),
+    "d_loc": (NDVI + cb.ANOM, "gdd_a", True),
+}
+NO_COUNTRY = {"c_loconly"}   # variants without the country one-hot (location only)
+CV_YEARS = range(2018, 2024)
+BIN = 30
+HP = {"hidden": 64, "layers": 1, "head": 64, "dropout": 0.2, "lr": 1e-3, "wd": 1e-4, "batch": 512,
+      "epoch_samples": 32768, "max_epochs": 40, "patience": 6}
+ALPHAS = [0.1, 1, 10, 100, 1000, 10000]
+VERBOSE = False
+LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
+             "lstm_conv": {"conv": True, "reg": False, "val_years": 1},
+             "lstm_conv_reg": {"conv": True, "reg": True, "val_years": 1},
+             "lstm_conv_reg_3v": {"conv": True, "reg": True, "val_years": 3},
+             "lstm_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True},
+             "lstm_conv_reg_full_big": {"conv": True, "reg": True, "val_years": 1, "full": True,
+                                        "hidden": 128, "channels": 64, "head": 128}}
+MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
+CONV = {"channels": 32, "kernel": 7, "stride": 5}
+REG = {"dropout": 0.4, "wd": 1e-3, "noise": 0.1, "shift": 10, "ndvi_scale": 0.25, "ndvi_offset": 0.1}
+
+
+def fmt(x, spec=".2f") -> str:
+    return "–" if x is None or pd.isna(x) else format(x, spec)
+
+
+# ---------------------------------------------------------------------------------------------------- data
+def load_data(work: Path) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
+    cyb = work / "cybench"
+    y = cb.labels(cyb, None, clean=True)
+    out, pairs = cyb / "region_daily_world", sorted(set(zip(y["crop"], y["country"])))
+    if not (out / "values.npy").exists():
+        print(f"building {out.name}", flush=True)
+        units = {p: sorted(g["adm_id"].unique()) for p, g in y.groupby(["crop", "country"])}
+        cb.build_region_daily(cyb, pairs, units, out)
+    X = np.load(out / "values.npy", mmap_mode="r")
+    series = pd.read_parquet(out / "series.parquet").reset_index(names="series")
+    rows = y.merge(series, on=["crop", "country", "adm_id"])[["series", "crop", "country", "adm_id", "year", "yield"]]
+    rows["start"] = cb.first_index(rows["year"].to_numpy())
+    rows["group"] = rows["crop"] + " " + rows["country"]
+    return X, series, rows.reset_index(drop=True)
+
+
+def folds(rows: pd.DataFrame, val_years: int = 1) -> list[tuple[int, list[int]]]:
+    """(test year, val years): the val years are the next val_years years, cyclic."""
+    yrs = sorted(rows["year"].unique())
+    return [(t, [yrs[(i + j) % len(yrs)] for j in range(1, val_years + 1)]) for i, t in enumerate(yrs)]
+
+
+# ---------------------------------------------------------------------------------------------------- trend
+def trend(train: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
+    """Unit intercept + one slope per group, fitted on train, evaluated for rows (new units: group mean intercept)."""
+    out = np.full(len(rows), np.nan)
+    for g, d in train.groupby("group"):
+        x = d["year"] - d.groupby("series")["year"].transform("mean")
+        v = d["yield"] - d.groupby("series")["yield"].transform("mean")
+        b = (x * v).sum() / (x * x).sum() if (x * x).sum() > 0 else 0.0
+        icpt = (d.groupby("series")["yield"].mean() - b * d.groupby("series")["year"].mean())
+        m = (rows["group"] == g).to_numpy()
+        out[m] = rows.loc[m, "series"].map(icpt).fillna(icpt.mean()).to_numpy() + b * rows.loc[m, "year"].to_numpy()
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- ridge
+def bin_features(X, rows: pd.DataFrame, feats: list[str], cum, series: pd.DataFrame, loc: bool,
+                 chunk: int = 4096) -> np.ndarray:
+    fi = [cb.FEATURES.index(f) for f in feats if f != "ndvi_obs"]
+    nb = cb.N_DAYS // BIN
+    parts = []
+    for a in range(0, len(rows), chunk):
+        r = rows.iloc[a:a + chunk]
+        idx = r["start"].to_numpy()[:, None] + np.arange(nb * BIN)
+        w = np.asarray(X[r["series"].to_numpy()[:, None], idx][..., fi], dtype=np.float32)   # (n, days, f)
+        b = w.reshape(len(r), nb, BIN, len(fi)).mean(axis=2).reshape(len(r), -1)
+        cols = [b]
+        names = [cb.FEATURES[i] for i in fi]
+        for cf in ((cum,) if isinstance(cum, str) else (cum or ())):
+            cols.append(w[..., names.index(cf)].reshape(len(r), nb, BIN).sum(axis=2).cumsum(axis=1))
+        if loc:
+            ll = series.loc[r["series"], ["lat", "lon"]].to_numpy(np.float64)
+            cols.append(cb.location_encoding(ll[:, 0], ll[:, 1]))
+        parts.append(np.concatenate(cols, axis=1))
+    return np.concatenate(parts)
+
+
+def ridge_fit_predict(F: np.ndarray, z: np.ndarray, yrs: np.ndarray, Fp: np.ndarray) -> np.ndarray:
+    mu, sd = F.mean(0), F.std(0) + 1e-6
+    A, Ap = (F - mu) / sd, (Fp - mu) / sd
+    uy = np.unique(yrs)
+    grp = np.searchsorted(uy, yrs) % 3
+
+    def solve(A_, z_, alpha):
+        return np.linalg.solve(A_.T @ A_ + alpha * np.eye(A_.shape[1]), A_.T @ (z_ - z_.mean())), z_.mean()
+
+    best, best_err = ALPHAS[0], np.inf
+    for alpha in ALPHAS:
+        err = 0.0
+        for k in range(3):
+            tr, va = grp != k, grp == k
+            if va.sum() == 0 or tr.sum() == 0:
+                continue
+            w, c = solve(A[tr], z[tr], alpha)
+            err += ((A[va] @ w + c - z[va]) ** 2).sum()
+        if err < best_err:
+            best, best_err = alpha, err
+    w, c = solve(A, z, best)
+    return Ap @ w + c
+
+
+# ---------------------------------------------------------------------------------------------------- lstm
+class Batcher:
+    """Region-year windows gathered on the GPU from the daily cube of one variant."""
+
+    def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev,
+                 country: bool = True):
+        fi = [cb.FEATURES.index(f) for f in feats]
+        self.X = torch.from_numpy(np.ascontiguousarray(X[:, :, fi])).to(dev)          # float16
+        self.cum = [feats.index(c) for c in ((cum,) if isinstance(cum, str) else (cum or ()))]   # cumulated inputs
+        self.ndvi = feats.index("ndvi") if "ndvi" in feats else None
+        self.flag = feats.index("ndvi_obs") if "ndvi_obs" in feats else None
+        self.days = torch.arange(cb.N_DAYS, device=dev)
+        self.dev = dev
+        sample = self.X[:, ::7].float()
+        self.mu = sample.mean(dim=(0, 1))
+        self.sd = sample.std(dim=(0, 1)).clamp_min(1e-6)
+        if "ndvi_obs" in feats:   # flags stay 0 / 1
+            k = feats.index("ndvi_obs")
+            self.mu[k], self.sd[k] = 0.0, 1.0
+        crop = pd.get_dummies(series["crop"]).reindex(columns=["maize", "wheat"], fill_value=0)
+        ctry = pd.get_dummies(series["country"]).reindex(columns=sorted(series["country"].unique()), fill_value=0)
+        st = [crop.to_numpy(np.float32)] + ([ctry.to_numpy(np.float32)] if country else [])
+        if loc:
+            ll = series[["lat", "lon"]].to_numpy(np.float64)
+            st.append(cb.location_encoding(ll[:, 0], ll[:, 1]))
+        self.S = torch.from_numpy(np.concatenate(st, axis=1)).to(dev)
+        self.cum_mu = self.cum_sd = None
+        if self.cum:
+            s = torch.randint(0, self.X.shape[0], (2048,), device=dev)
+            t = torch.randint(0, self.X.shape[1] - cb.N_DAYS, (2048,), device=dev)
+            c = self._raw(s, t)[..., self.cum].float().cumsum(1)                  # (n, days, n_cum)
+            self.cum_mu, self.cum_sd = c.mean(dim=(0, 1)), c.std(dim=(0, 1)).clamp_min(1e-6)
+
+    def _raw(self, s, t):
+        return self.X[s[:, None], t[:, None] + self.days]
+
+    @property
+    def n_dyn(self) -> int:
+        return self.X.shape[2] + len(self.cum)
+
+    @property
+    def n_in(self) -> int:
+        return self.n_dyn + self.S.shape[1]
+
+    def __call__(self, s: torch.Tensor, t: torch.Tensor, aug: bool = False):
+        if aug:   # random shift of the window (REG["shift"] days), kept inside the input years
+            t = (t + torch.randint(-REG["shift"], REG["shift"] + 1, t.shape, device=t.device)).clamp(
+                0, self.X.shape[1] - cb.N_DAYS)
+        x = self._raw(s, t).float()
+        z = (x - self.mu) / self.sd
+        if aug:
+            noise = torch.randn_like(z) * REG["noise"]
+            if self.flag is not None:
+                noise[..., self.flag] = 0
+            z = z + noise
+            if self.ndvi is not None:
+                a = 1 + (torch.rand(len(s), 1, device=z.device) * 2 - 1) * REG["ndvi_scale"]
+                b = torch.randn(len(s), 1, device=z.device) * REG["ndvi_offset"]
+                z[..., self.ndvi] = z[..., self.ndvi] * a + b
+        parts = [z]
+        if self.cum:
+            parts.append((x[..., self.cum].cumsum(1) - self.cum_mu) / self.cum_sd)
+        return torch.cat(parts, dim=-1), self.S[s]
+
+
+class ConvLSTM(torch.nn.Module):
+    """Learned compression of the daily inputs (Conv1d over time, CONV) in front of LSTMv2."""
+
+    def __init__(self, n_dyn: int, n_static: int, dropout: float, channels: int | None = None,
+                 hidden: int | None = None, head: int | None = None):
+        super().__init__()
+        c, k, st = channels or CONV["channels"], CONV["kernel"], CONV["stride"]
+        self.conv = torch.nn.Sequential(torch.nn.Conv1d(n_dyn, c, k, stride=st, padding=k // 2),
+                                        torch.nn.BatchNorm1d(c), torch.nn.ReLU(), torch.nn.Dropout(dropout))
+        self.lstm = LSTMv2(c + n_static, hidden_size=hidden or HP["hidden"], num_layers=HP["layers"],
+                           head_size=head or HP["head"], dropout=dropout)
+
+    def forward(self, xd: torch.Tensor, xs: torch.Tensor) -> torch.Tensor:
+        return self.lstm(self.conv(xd.transpose(1, 2)).transpose(1, 2), xs)
+
+
+def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame, zva: np.ndarray,
+                pred_rows: list[pd.DataFrame], seed: int, opts: dict) -> list[np.ndarray]:
+    dev = B.dev
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    dropout = REG["dropout"] if opts["reg"] else HP["dropout"]
+    if opts["conv"]:
+        model = ConvLSTM(B.n_dyn, B.S.shape[1], dropout, opts.get("channels"), opts.get("hidden"),
+                         opts.get("head")).to(dev)
+    else:
+        model = LSTMv2(B.n_in, hidden_size=HP["hidden"], num_layers=HP["layers"], head_size=HP["head"],
+                       dropout=dropout).to(dev)
+    opt = torch.optim.AdamW(model.parameters(), lr=HP["lr"], weight_decay=REG["wd"] if opts["reg"] else HP["wd"])
+    scaler = torch.amp.GradScaler()
+    ts, tt = (torch.from_numpy(tr[c].to_numpy()).to(dev) for c in ("series", "start"))
+    tz = torch.from_numpy(ztr.astype(np.float32)).to(dev)
+    gcode = tr["group"].astype("category").cat.codes.to_numpy()
+    full = opts.get("full", False)
+    p = 1.0 / np.bincount(gcode)[gcode]
+    p /= p.sum()
+    w = 1.0 / np.sqrt(np.bincount(gcode)[gcode])          # full passes: loss weight per region-year
+    tw = torch.from_numpy((w / w.mean()).astype(np.float32)).to(dev)
+
+    def predict(d: pd.DataFrame) -> np.ndarray:
+        model.eval()
+        s, t = (torch.from_numpy(d[c].to_numpy()).to(dev) for c in ("series", "start"))
+        out = []
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+            for a in range(0, len(d), 4096):
+                xd, xs = B(s[a:a + 4096], t[a:a + 4096])
+                out.append(model(xd, xs).float().cpu().numpy())
+        return np.concatenate(out) if out else np.zeros(0)
+
+    vg = va["group"].to_numpy()
+    best, best_state, bad = np.inf, None, 0
+    tl = []
+    for ep in range(HP["max_epochs"]):
+        model.train()
+        order = torch.from_numpy(rng.permutation(len(tr)) if full else rng.choice(len(tr), HP["epoch_samples"], p=p)).to(dev)
+        for a in range(0, len(order), HP["batch"]):
+            i = order[a:a + HP["batch"]]
+            if len(i) < 2:   # batch norm needs >= 2 samples; the order is reshuffled every epoch
+                continue
+            xd, xs = B(ts[i], tt[i], aug=opts["reg"])
+            with torch.autocast("cuda", dtype=torch.float16):
+                err2 = (model(xd, xs).float() - tz[i]) ** 2
+                loss = (err2 * tw[i]).mean() if full else err2.mean()
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+            tl.append(float(loss))
+        e2 = (predict(va) - zva) ** 2
+        ug = np.unique(vg)
+        gw = np.sqrt([(vg == g).sum() for g in ug]) if full else np.ones(len(ug))
+        vloss = float(np.average([e2[vg == g].mean() for g in ug], weights=gw))
+        if VERBOSE:
+            v0 = float(np.mean([(zva[vg == g] ** 2).mean() for g in np.unique(vg)]))
+            print(f"    epoch {ep}: train {np.mean(tl[-64:]):.3f} val {vloss:.3f} (trend alone {v0:.3f})", flush=True)
+        if vloss < best - 1e-4:
+            best, bad = vloss, 0
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        else:
+            bad += 1
+            if bad >= HP["patience"]:
+                break
+    model.load_state_dict(best_state)
+    return [predict(d) for d in pred_rows]
+
+
+# ---------------------------------------------------------------------------------------------------- run
+def run(args, work: Path) -> None:
+    X, series, rows = load_data(work)
+    out = work / "cybench" / "baselines_world"
+    out.mkdir(parents=True, exist_ok=True)
+    dev = torch.device("cuda")
+    print(f"{len(rows)} region-years, {rows['series'].nunique()} series", flush=True)
+
+    jobs = []
+    if "trend" in args.methods:
+        jobs.append(("trend", "none"))
+    for m in ("ridge", *LSTM_RUNS):
+        if m in args.methods:
+            jobs += [(m, v) for v in args.variants]
+    for method, variant in jobs:
+        dst = out / f"{method}_{variant}{args.tag}.parquet"
+        if dst.exists() and not args.force and not args.folds:
+            print(f"skip {dst.name} (exists)", flush=True)
+            continue
+        t0 = time.time()
+        feats, cum, loc = VARIANTS.get(variant, (None, None, False))
+        F = bin_features(X, rows, feats, cum, series, loc) if method == "ridge" else None
+        B = Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY) if method in LSTM_RUNS else None
+        opts = LSTM_RUNS.get(method, {"val_years": 1})
+        fl = [f for f in folds(rows, opts["val_years"]) if not args.folds or f[0] in args.folds]
+        # finished folds are saved after each fold (<dst>.partial.parquet) and skipped on a restart
+        part = dst.with_suffix(".partial.parquet")
+        res = [pd.read_parquet(part)] if part.exists() and not args.folds and not args.force else []
+        done = set(res[0]["fold"]) if res else set()
+        if done:
+            print(f"  resuming {dst.name}: folds {sorted(done)} done", flush=True)
+        for T, Vs in fl:
+            if T in done:
+                continue
+            tr = rows[~rows["year"].isin([T, *Vs])]
+            # groups without training years in this fold cannot be predicted (no trend): left out of test / val
+            seen = set(tr["group"])
+            parts = {"test": rows[(rows["year"] == T) & rows["group"].isin(seen)],
+                     "val": rows[(rows["year"] == Vs[0]) & rows["group"].isin(seen)]}
+            tr_trend = trend(tr, tr)
+            resid = tr["yield"].to_numpy() - tr_trend
+            sd = pd.Series(resid).groupby(tr["group"].to_numpy()).std()
+            sd = sd.where(sd > 0).fillna(sd.median())      # groups with a single training value
+            ztr = resid / tr["group"].map(sd).to_numpy()
+            preds = {}
+            for role, d in parts.items():
+                preds[role] = np.zeros(len(d))
+            if method == "ridge":
+                for g in tr["group"].unique():
+                    mt = (tr["group"] == g).to_numpy()
+                    for role, d in parts.items():
+                        md = (d["group"] == g).to_numpy()
+                        if md.any():
+                            preds[role][md] = ridge_fit_predict(F[tr.index[mt]], ztr[mt], tr["year"].to_numpy()[mt],
+                                                                F[d.index[md]])
+            elif method in LSTM_RUNS:
+                va = rows[rows["year"].isin(Vs) & rows["group"].isin(seen)]   # early stopping on all val years
+                zva = (va["yield"].to_numpy() - trend(tr, va)) / va["group"].map(sd).to_numpy()
+                ens = [lstm_member(B, tr, ztr, va, zva, [parts["test"], parts["val"]], seed, opts)
+                       for seed in range(args.seed_offset, args.seed_offset + args.members)]
+                preds["test"] = np.mean([e[0] for e in ens], axis=0)
+                preds["val"] = np.mean([e[1] for e in ens], axis=0)
+            for role, d in parts.items():
+                tv = trend(tr, d)
+                pr = tv + preds[role] * d["group"].map(sd).to_numpy()
+                res.append(d[["series", "crop", "country", "adm_id", "year"]].assign(
+                    role=role, fold=T, obs=d["yield"].to_numpy(), trend=tv, pred=pr))
+            if not args.folds:
+                pd.concat(res, ignore_index=True).to_parquet(part, index=False)
+            print(f"  {method} {variant} fold {T}: {time.time() - t0:.0f} s", flush=True)
+        r = pd.concat(res, ignore_index=True)
+        if args.folds:
+            dst = out / f"{method}_{variant}__folds{'-'.join(map(str, args.folds))}.parquet"
+        r.to_parquet(dst, index=False)
+        part.unlink(missing_ok=True)
+        print(f"wrote {dst.name} ({time.time() - t0:.0f} s)", flush=True)
+        del B
+        torch.cuda.empty_cache()
+
+
+# ---------------------------------------------------------------------------------------------------- report
+group_scores = cb.region_scores   # shared with the visualizer (viz/data.py)
+
+
+REF_RUN = "lstm_conv_reg_full_c_loc"   # reference for the paired differences
+
+
+def _paired(a: pd.Series, b: pd.Series) -> str:
+    d = (a - b).dropna()
+    return f"{d.median():+.3f} ({int((d > 0).sum())} / {len(d)})" if len(d) else "–"
+
+
+def report_world(work: Path, out_md: Path) -> None:
+    """Test scores only (user, 2026-11-14). Main metrics = those of the field CV (src/cv.py, user 2026-11-14): median
+    group R² and cell R² per crop x country (x year), rRMSE, bias, cells with >= 10 regions, paired differences to
+    REF_RUN; skill and year r as secondary. Medians over Europe (main view), all groups and our AR / BR / DE."""
+    d = work / "cybench" / "baselines_world"
+    runs = {f.stem: pd.read_parquet(f) for f in sorted(d.glob("*.parquet"))
+            if "__folds" not in f.stem and ".partial" not in f.name}
+    if not runs:
+        print("no predictions yet")
+        return
+    order = ["trend_none"] + [f"{m}_{v}" for m in ("ridge", *LSTM_RUNS) for v in VARIANTS]
+    names = [n for n in order if n in runs] + sorted(set(runs) - set(order))
+    tabs, sec = {}, []
+    for n in names:
+        r = runs[n][runs[n]["role"] == "test"]
+        if n == "trend_none":
+            r = r.assign(pred=r["trend"])
+        for subset, rr in (("all years", r), ("CV years 2018–2023", r[r["year"].isin(CV_YEARS)])):
+            g, c = cb.region_cv_tables(rr)
+            tabs[(n, subset)] = (g.set_index(["crop", "country"]), c.set_index(["crop", "country", "year"]).sort_index())
+            for grp, dd in rr.groupby(rr["crop"] + " " + rr["country"]):
+                if dd["year"].nunique() >= 3:
+                    sec.append({"run": n, "subset": subset, "crop": grp.split()[0], "country": grp.split()[1],
+                                **group_scores(dd)})
+    sec = pd.DataFrame(sec).set_index(["crop", "country"])
+    sets = {"Europe": lambda k: k in cb.EUROPE, "all groups": lambda k: True,
+            "ours (AR / BR / DE)": lambda k: k in {"AR", "BR", "DE"}}
+    ft = runs[names[0]][runs[names[0]]["role"] == "test"]
+    g0 = tabs[(REF_RUN if REF_RUN in runs else names[0], "all years")][0]
+    L = ["# CY-Bench region models, whole world", "",
+         f"Generated {date.today()} by `scripts/cybench/05_region_baselines.py` (plan `.claude/plans/cybench.md`). "
+         f"Trained on every usable CY-Bench crop × country at once ({ft['crop'].str.cat(ft['country']).nunique()} "
+         f"groups, {len(ft)} region-years, harvest years {ft['year'].min()}–{ft['year'].max()}), labels shifted and "
+         "cleaned per `docs/cybench_world_checks.md`. Leave one year out for all countries at once; the next year is "
+         "held out too and used only to stop the LSTM's training. **Test scores only** (user, 2026-11-14); main view "
+         "= Europe. Methods and inputs in the script docstring.", "",
+         "**Main metrics = those of our field CV** (`src/cv.py`, `src/cybench.py region_cv_tables`; user, 2026-11-14), "
+         "with regions in place of fields: *group R²* per crop × country over all test years pooled (includes the "
+         "year-to-year differences), *cell R²* per crop × country × year across the regions of that year, *rRMSE* in % "
+         "of the mean yield, *bias* = mean prediction / mean observed − 1 per cell; only cells with ≥ 10 regions count "
+         f"(as ≥ 10 fields), so groups with fewer regions per year drop out ({len(g0)} groups qualify). *vs ref* = "
+         f"median over the common groups / cells of the difference to `{REF_RUN}` and how many are better. "
+         "Secondary: *skill* = 1 − SSE / SSE of the region's trend, *year r* = r over the years of the mean deviation "
+         "from the trend. The trend row shows how much of R² the trend alone gives (region level + technology slope). "
+         "Noise from a seed repeat (Europe): per group |Δ group R²| median 0.02, p90 0.07; an improvement needs a paired "
+         "median group R² gain clearly > 0.02, better in ≥ 2/3 of the groups, and cell R² not worse.", ""]
+    for subset in ("all years", "CV years 2018–2023"):
+        for label, keep in sets.items():
+            L += [f"## Test, {subset}, {label}", "",
+                  "| run | groups | group R² | cell R² | group rRMSE % | abs. cell bias % | group R² vs ref | "
+                  "cell R² vs ref | skill | skill vs ref | year r |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+            for n in names:
+                g, c = tabs[(n, subset)]
+                g = g[[keep(k) for k in g.index.get_level_values("country")]]
+                c = c[[keep(k) for k in c.index.get_level_values("country")]]
+                rg, rc = tabs.get((REF_RUN, subset), (None, None))
+                vs_g = "–" if n == REF_RUN or rg is None else _paired(g["r2"], rg["r2"].reindex(g.index))
+                vs_c = "–" if n == REF_RUN or rc is None else _paired(c["r2"], rc["r2"].reindex(c.index))
+                s2 = sec[(sec["run"] == n) & (sec["subset"] == subset)].reindex(g.index)
+                r2s = sec[(sec["run"] == REF_RUN) & (sec["subset"] == subset)].reindex(g.index)
+                vs_s = "–" if n == REF_RUN or r2s.empty else _paired(s2["skill"], r2s["skill"])
+                L.append(f"| `{n}` | {len(g)} | {fmt(g['r2'].median(), '.3f')} | {fmt(c['r2'].median(), '.3f')} | "
+                         f"{fmt(g['rrmse'].median(), '.1f')} | {fmt(c['bias'].abs().median(), '.1f')} | {vs_g} | {vs_c} | "
+                         f"{fmt(s2['skill'].median())} | {vs_s} | {fmt(s2['year_r'].median())} |")
+            L.append("")
+    gref = tabs[(names[-1] if REF_RUN not in runs else REF_RUN, "all years")][0]
+    keys = sorted(gref.index, key=lambda k: (k[1] not in cb.EUROPE, k[1] not in {"AR", "BR"}, -gref.loc[k, "n_fields"]))
+    L += ["## Per group, test, all years: group R² / cell R² (median over the group's cells)", "",
+          "Rows: European groups first, then AR / BR, then the rest by size (region-years in brackets).", "",
+          "| group | " + " | ".join(f"`{n}`" for n in names) + " |", "|---|" + "---|" * len(names)]
+    for k in keys:
+        cells = []
+        for n in names:
+            g, c = tabs[(n, "all years")]
+            cm = c.xs(k, level=(0, 1))["r2"].median() if k in c.droplevel(2).index else np.nan
+            cells.append(f"{fmt(g['r2'].get(k, np.nan))} / {fmt(cm)}")
+        L.append(f"| {k[0]} {k[1]} ({int(gref.loc[k, 'n_fields'])}) | " + " | ".join(cells) + " |")
+    L += ["", f"LSTM: {json.dumps(HP)}; conv: {json.dumps(CONV)}; reg: {json.dumps(REG)}.", ""]
+    out_md.write_text("\n".join(L).rstrip() + "\n")
+    print(f"wrote {out_md}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--methods", nargs="+", default=["trend", "ridge", "lstm"])
+    ap.add_argument("--variants", nargs="+", default=list(VARIANTS))
+    ap.add_argument("--folds", nargs="+", type=int, default=None, help="test years (timing / debugging only)")
+    ap.add_argument("--members", type=int, default=3)
+    ap.add_argument("--seed-offset", type=int, default=0, help="LSTM member seeds = offset + 0..members-1")
+    ap.add_argument("--tag", default="", help="suffix of the output name, e.g. _s1 for a seed repeat")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--report-only", action="store_true")
+    ap.add_argument("--out", default=str(REPO_ROOT / "docs" / "cybench_baselines_world.md"))
+    ap.add_argument("--verbose", action="store_true", help="LSTM loss per epoch")
+    for k, v in HP.items():
+        ap.add_argument(f"--{k.replace('_', '-')}", type=type(v), default=v)
+    args = ap.parse_args()
+    global VERBOSE
+    VERBOSE = args.verbose
+    HP.update({k: getattr(args, k) for k in HP})
+    work = load_paths()["work_dir"]
+    if not args.report_only:
+        run(args, work)
+    if not args.folds:
+        report_world(work, Path(args.out))
+
+
+if __name__ == "__main__":
+    main()
