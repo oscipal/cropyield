@@ -15,7 +15,7 @@ The repository contains
 3. **LSTM v2**, the paper LSTM with extra inputs, per-crop target scaling, field-balanced training,
    regularisation and a 5-member Deep Ensemble.
 
-Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`; so far `docs/results_cv_criterion.md`: stopping criterion on the 1-D model, `docs/results_cv_convlstm.md`: ConvLSTM vs 1-D, `docs/results_cv_addons.md`: add-ons on the 1-D model; year offsets diagnosed in `docs/year_offsets_screening.md`, `docs/results_cv_field_loss.md`: field-level loss, `docs/results_cv_tuning.md`: hyperparameter tuning, `docs/results_cv_latlon.md`: field location instead of country, `docs/results_cv_nopatchy.md`: training without the patchy maps, `docs/results_cv_nobad.md` / `docs/results_cv_rep_nobad.md`: training without the maps graded Bad, on the map / reported-yield target, `docs/results_cv_reported.md` / `docs/results_cv_reported_maptarget.md`: maps rescaled to the reported field yield, scored on the reported yield / on the map means); missing patches in the yield maps vs the CV errors in `docs/patchy_fields_cv.md` (and on the visualizer's Patchy fields page); data audit of the yield labels (expert quality grades, map mean vs reported field yield, duplicates) in `docs/data_audit.md` (and on the visualizer's Data audit page); also on the visualizer's homepage, its Cross-validation page (with a switch to score all setups on the map mean or the reported field yield) and its Tuning page (hyperparameter tuning as one plot).
+Results: `docs/results_summary.md` (all models, short), full tables in `docs/results_convlstm.md` (current split suite), `docs/results_inputs_quick.md` (quick input test with the new loader) and `docs/results_lstm.md` (old suite, before Switzerland); World variants (base + one change each, val and test) in `docs/world_variants_screening.md` and their test tables in `docs/results_world_variants.md`; cross-validation over years in `docs/results_cv_<topic>.md` (`scripts/LSTM/22_cv_report.py`; so far `docs/results_cv_criterion.md`: stopping criterion on the 1-D model, `docs/results_cv_convlstm.md`: ConvLSTM vs 1-D, `docs/results_cv_addons.md`: add-ons on the 1-D model; year offsets diagnosed in `docs/year_offsets_screening.md`, `docs/results_cv_field_loss.md`: field-level loss, `docs/results_cv_tuning.md`: hyperparameter tuning, `docs/results_cv_latlon.md`: field location instead of country, `docs/results_cv_nopatchy.md`: training without the patchy maps, `docs/results_cv_nobad.md` / `docs/results_cv_rep_nobad.md`: training without the maps graded Bad, on the map / reported-yield target, `docs/results_cv_reported.md` / `docs/results_cv_reported_maptarget.md`: maps rescaled to the reported field yield, scored on the reported yield / on the map means); missing patches in the yield maps vs the CV errors in `docs/patchy_fields_cv.md` (and on the visualizer's Patchy fields page); data audit of the yield labels (expert quality grades, map mean vs reported field yield, duplicates) in `docs/data_audit.md` (and on the visualizer's Data audit page); CY-Bench (regional maize / wheat statistics for pretraining, `.claude/plans/cybench.md`): inventory in `docs/cybench_inventory.md`, overlap with our fields and year alignment in `docs/cybench_overlap.md`, regional vs field year anomalies (and vs the misses of `cv_1d_aug_fz`) in `docs/cybench_region_vs_field.md`, CY-Bench inputs (MODIS NDVI, AgERA5, WorldCereal calendar) vs ours in `docs/cybench_inputs.md`, checks of all CY-Bench countries before world training (year alignment, usable data, errors) in `docs/cybench_world_checks.md`, region models trained on the whole world (trend / ridge / LSTM; LOYO 2002–2023, val and test) in `docs/cybench_baselines_world.md`; also on the visualizer's homepage, its Cross-validation page (with a switch to score all setups on the map mean or the reported field yield) and its Tuning page (hyperparameter tuning as one plot).
 
 ## Setup
 
@@ -35,7 +35,7 @@ Training logs to Weights & Biases (project `yieldsat`, one group per config). Us
 
 ```
 configs/
-  paths.yaml              data, work_dir and split store locations
+  paths.yaml              data (YieldSAT, SwissYield, CY-Bench), work_dir and split store locations
   lstm_s2.yaml            paper LSTM, Sentinel-2 only
   lstm_s2_adm.yaml        paper LSTM, S2 + weather, soil, topography (input fusion)
   lstm_v2_s2.yaml         LSTM v2, Sentinel-2 only
@@ -84,6 +84,13 @@ scripts/
     23_patchy_fields.py   missing patches in the yield maps (vs the delivered field footprint) and the CV errors -> docs/patchy_fields_cv.md
     24_data_audit.py      data audit: raw metadata (quality grade, reported yield), map mean vs reported yield, map checks -> docs/data_audit.md
     paper_lstm_results.yaml   the paper's LSTM results (appendix Tab. 13–18)
+  cybench/
+    01_inventory.py       CY-Bench inventory per crop x country + parquet copies in <work_dir>/cybench/ -> docs/cybench_inventory.md
+    02_overlap.py         CY-Bench unit per field-year, statistic coverage, year alignment -> docs/cybench_overlap.md, <work_dir>/cybench/field_adm.parquet
+    03_region_vs_field.py regional statistic vs field yield: level ratio, year anomalies, vs the CV misses of a config -> docs/cybench_region_vs_field.md
+    04_inputs_vs_yieldsat.py  CY-Bench NDVI / weather / calendar of the unit vs the field's S2 NDVI, ERA5-Land / ERA5 CSV, sowing / harvest dates -> docs/cybench_inputs.md
+    05_region_baselines.py    region models (trend / ridge / LSTM) on the whole world, daily inputs of src/cybench.py, LOYO 2002–2023 -> docs/cybench_baselines_world.md
+    06_world_checks.py        all CY-Bench countries: year alignment (+ neighbour check), usable region-years, data errors -> docs/cybench_world_checks.md
 src/
   config.py               loads configs/paths.yaml
   loader.py               load(): pick features and time grid, get arrays; fit_scaler, YieldDataset (torch)
@@ -97,6 +104,7 @@ src/
   season.py               sowing / harvest dates of a field-year on the cube's day axis
   splitting.py            split construction and scoring (used by 06/07); CV_YEARS, cv_folds
   cv.py                   cross-validation over years: pools a config's fold predictions, scores per group and year
+  cybench.py              CY-Bench daily features (interpolated NDVI, weather, agronomic indices, anomalies, sin / cos location), region cube, label cleaning / shifts, region_scores
 viz/                      browser visualizer (Streamlit): fields + inputs, runs, predictions, splits, results explorer,
                           configure run
                           (writes configs/custom/<name>.yaml for 04_train_v2.py; never starts training)
@@ -129,6 +137,12 @@ docs/
   results_cv_reported.md          cross-validation: maps rescaled to the reported field yield, all runs scored on the reported yield
   results_cv_reported_maptarget.md  the same runs scored on the map means
   data_audit.md                   data audit of the yield labels: quality grades, map mean vs reported field yield, duplicates (24_data_audit.py)
+  cybench_inventory.md            CY-Bench v1.10: files, yield statistics, predictor coverage, checks per crop x country (scripts/cybench/01_inventory.py)
+  cybench_overlap.md              CY-Bench vs our fields: unit per field, statistic per CV year, year-axis alignment (02_overlap.py)
+  cybench_region_vs_field.md      CY-Bench regional vs field year anomalies, map vs reported, vs the CV misses (03_region_vs_field.py)
+  cybench_inputs.md               CY-Bench inputs vs ours: MODIS vs S2 NDVI, AgERA5 vs field weather, WorldCereal vs farmers' dates (04_inputs_vs_yieldsat.py)
+  cybench_world_checks.md         CY-Bench, all countries: year shifts, usable data, removed values (06_world_checks.py)
+  cybench_baselines_world.md      CY-Bench region models on the whole world, val and test (05_region_baselines.py)
   patchiness_wv_base.md           error vs patchiness of the yield map (holes, edges) for wv_base (scripts/LSTM/21_patchiness.py)
   loyo_eval.md            val scores vs a peak-NDVI baseline, on new fields only, with paired bootstrap CIs
   features.md             every loader feature: unit, source, known issues, coverage per country
@@ -160,6 +174,17 @@ The **Cross-validation** page pools the CV folds of each setup (test or val): a 
 Results page (one point per setup in run order, best so far, click a point to compare with it), a *Score of* switch
 (ensemble or one of the 5 models alone), per-setup overview
 with paired differences, scores per country × crop and year, and per country × crop over all CV years.
+
+The **CY-Bench** page (`viz/pages/11_CY_Bench.py`, data functions `cy_*` in `viz/data.py`) shows the CY-Bench analysis
+of `scripts/cybench/` live from `<work_dir>/cybench/`: coverage (units with a statistic per country × year, a map of
+the units of one country with our fields on top), one unit at a time (statistic over our harvest-year axis with our
+field yields, MODIS NDVI / fPAR of the unit next to the S2 field means, weather), region vs field year anomalies per
+farm-year (map or reported target), the input comparison of step 4, the year shifts (how: one season on the calendar
+with our year and the CY-Bench year; why: national statistic vs NDVI / fPAR season peaks as delivered and shifted, our
+own fields vs their units' statistic, the unit-level lag test), the checks of all countries and the region models
+trained on the whole world (test only, metrics of the field CV: group R², cell R², rRMSE, bias; medians over Europe,
+all groups or ours, per crop × country, a world map of the group R²; scored live with `src/cybench.py
+region_cv_tables` / `region_scores`, the functions of the report).
 
 ## Pipeline
 
@@ -239,6 +264,12 @@ python scripts/LSTM/22_cv_report.py --configs <a> <b> --out docs/results_cv_<top
                                                     # --target map|reported: score every run on the map means / reported field yields
                                                     # --by-grade: Good + Average vs Bad yield maps separately
 python scripts/LSTM/24_data_audit.py --config cv_1d_aug_fz   # data audit of the yield labels -> docs/data_audit.md
+python -I scripts/cybench/01_inventory.py                    # CY-Bench inventory + parquet copies -> docs/cybench_inventory.md (~15 min first time)
+python -I scripts/cybench/02_overlap.py                      # CY-Bench unit per field-year + year alignment -> docs/cybench_overlap.md (~2 min)
+python -I scripts/cybench/03_region_vs_field.py --config cv_1d_aug_fz   # region vs field year anomalies -> docs/cybench_region_vs_field.md
+python -I scripts/cybench/04_inputs_vs_yieldsat.py           # CY-Bench inputs vs ours -> docs/cybench_inputs.md (~2 min)
+python -I scripts/cybench/05_region_baselines.py --methods trend ridge lstm_conv_reg_full --variants c_loc d_loc   # world region models (~2 h, GPU)
+python -I scripts/cybench/06_world_checks.py                 # checks of all CY-Bench countries -> docs/cybench_world_checks.md (~1 min)
 python scripts/LSTM/10_summary.py                                    # -> docs/results_summary.md
 ```
 
