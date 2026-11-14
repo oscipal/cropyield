@@ -1078,3 +1078,183 @@ def field_audit() -> pd.DataFrame | None:
     ratios, coverage, duplicates), or None before the script has run. Switzerland is not in it."""
     path = WORK / "lstm" / "field_audit.parquet"
     return pd.read_parquet(path) if path.exists() else None
+
+
+# --------------------------------------------------------------------------- CY-Bench (scripts/cybench/, docs/cybench_*.md)
+
+CYB = WORK / "cybench"
+
+
+def cy_ready() -> bool:
+    return (CYB / "yield.parquet").exists()
+
+
+@st.cache_resource
+def _cy_module(name: str):
+    """scripts/cybench/<name>.py as a module (its functions are reused, not copied)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"cy_{name}", REPO / "scripts" / "cybench" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(REPO / "scripts" / "cybench"))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cy_parquet(name: str) -> pd.DataFrame | None:
+    p = CYB / name
+    return pd.read_parquet(p) if p.exists() else None
+
+
+@st.cache_data
+def cy_yield() -> pd.DataFrame:
+    """CY-Bench statistics > 0 of every unit-year; `year` = our harvest year (CY-Bench harvest_year minus the shift of
+    the world checks, docs/cybench_world_checks.md)."""
+    from src import cybench as cb
+    y = pd.read_parquet(CYB / "yield.parquet", columns=["crop", "country", "adm_id", "harvest_year", "yield"])
+    y = y[y["yield"] > 0].dropna(subset=["harvest_year"])
+    y["harvest_year"] = y["harvest_year"].astype(int)
+    sh = cb.year_shifts(CYB)
+    y["shift"] = [sh.get((c, k), 0) for c, k in zip(y["crop"], y["country"])]
+    y["year"] = y["harvest_year"] - y["shift"]
+    return y
+
+
+@st.cache_data
+def cy_world_groups() -> pd.DataFrame | None:
+    return _cy_parquet("world_groups.parquet")
+
+
+@st.cache_data
+def cy_field_adm() -> pd.DataFrame | None:
+    """CY-Bench unit and matched statistic per field-year (scripts/cybench/02_overlap.py)."""
+    return _cy_parquet("field_adm.parquet")
+
+
+@st.cache_data
+def cy_inputs_compare() -> pd.DataFrame | None:
+    """Per field-year comparison of CY-Bench and our inputs (scripts/cybench/04_inputs_vs_yieldsat.py)."""
+    return _cy_parquet("inputs_compare.parquet")
+
+
+@st.cache_data
+def cy_polygons(country: str, tolerance: float = 0.01):
+    """Simplified CY-Bench unit polygons of one country (EPSG:4326)."""
+    import geopandas as gpd
+    g = gpd.read_parquet(CYB / "polygons.parquet", filters=[("country", "==", country)])
+    g["geometry"] = g.geometry.simplify(tolerance, preserve_topology=True)
+    return g
+
+
+@st.cache_data(max_entries=32)
+def cy_region_series(prefix: str, crop: str, country: str, adm_id: str) -> pd.DataFrame:
+    """CY-Bench time series (ndvi, fpar, meteo, soil_moisture) of one unit."""
+    t = pq.read_table(CYB / prefix / f"{crop}_{country}.parquet", filters=[("adm_id", "==", adm_id)]).to_pandas()
+    t["date"] = pd.to_datetime(t["date"])
+    return t.drop(columns="adm_id")
+
+
+@st.cache_data(max_entries=64)
+def s2_field_ndvi(field: str) -> pd.DataFrame | None:
+    """Field-mean S2 NDVI per scene (day on the cube axis, clear share), as in scripts/cybench/04_inputs_vs_yieldsat.py."""
+    return _cy_module("04_inputs_vs_yieldsat").s2_ndvi(WORK, [field]).get(field)
+
+
+@st.cache_data(ttl=120)
+def cy_region_vs_field(target: str) -> pd.DataFrame | None:
+    """Farm x year table of field yield vs regional statistic with year anomalies a(F), a(R) (log ratio to the farm's
+    own years), from scripts/cybench/03_region_vs_field.py (farm_years). target: map | reported."""
+    fa = cy_field_adm()
+    if fa is None:
+        return None
+    fa = fa[fa["cy_crop"].notna()].copy()
+    fa["group"] = fa["country"] + " " + fa["crop"]
+    if target == "map":
+        val = fields_table().set_index("field")["yield_mean"]
+    else:
+        au = field_audit()
+        if au is None:
+            return None
+        val = au["reported"].dropna()
+    return _cy_module("03_region_vs_field").farm_years(fa, val)
+
+
+@st.cache_data
+def cy_year_series() -> pd.DataFrame | None:
+    """National year anomalies per crop x country (z-scored): CY-Bench statistic by its harvest_year as delivered, NDVI /
+    fPAR season peak by the calendar year the season ends (scripts/cybench/06_world_checks.py)."""
+    return _cy_parquet("year_series.parquet")
+
+
+@st.cache_data
+def cy_crop_calendar() -> pd.DataFrame:
+    """WorldCereal start / end of season (day of year) per unit."""
+    return pd.read_parquet(CYB / "crop_calendar.parquet")
+
+
+@st.cache_data(ttl=120)
+def cy_field_years_vs_stat(group: str) -> pd.DataFrame | None:
+    """Year means of our fields' anomaly a(F) (map mean) and of their units' statistic a(R), once with the statistic of
+    the same CY-Bench year as our year (`stat`, as delivered) and once with the matched season (`stat_matched`, after
+    the shift); farm-years as in scripts/cybench/03_region_vs_field.py. group = '<Country> <crop>' (ours)."""
+    fa = cy_field_adm()
+    if fa is None:
+        return None
+    fa = fa[fa["cy_crop"].notna()].copy()
+    fa["group"] = fa["country"] + " " + fa["crop"]
+    fa = fa[fa["group"] == group]
+    if fa.empty:
+        return None
+    fy = fields_table().set_index("field")["yield_mean"]
+    out = []
+    for label, col in (("as delivered", "stat"), ("after the shift", "stat_matched")):
+        t = _cy_module("03_region_vs_field").farm_years(fa.assign(stat_matched=fa[col]), fy)
+        out.append(t.groupby("year")[["aF", "aR"]].mean().assign(alignment=label, n=t.groupby("year").size()))
+    return pd.concat(out).reset_index()
+
+
+def _cy_pred_files() -> tuple[tuple[str, float], ...]:
+    d = CYB / "baselines_world"
+    return tuple((str(f), f.stat().st_mtime) for f in sorted(d.glob("*.parquet"))
+                 if "__folds" not in f.stem and ".partial" not in f.name) if d.exists() else ()
+
+
+@st.cache_data
+def _cy_scores(files: tuple[tuple[str, float], ...]) -> pd.DataFrame:
+    from src import cybench as cb
+    rows = []
+    for f, _ in files:
+        r = pd.read_parquet(f)
+        name = Path(f).stem
+        for subset, rr in (("all years", r), ("CV years 2018–2023", r[r["year"].between(2018, 2023)])):
+            for (role, g), dd in rr.groupby(["role", rr["crop"] + " " + rr["country"]]):
+                if dd["year"].nunique() >= 3:
+                    rows.append({"run": name, "subset": subset, "role": role, "group": g, **cb.region_scores(dd)})
+    return pd.DataFrame(rows)
+
+
+def cy_world_scores() -> pd.DataFrame:
+    """Scores per run x subset x role x crop-country group of the CY-Bench region models trained on the whole world
+    (scripts/cybench/05_region_baselines.py; read live, recomputed when a prediction file changes; same score
+    function as docs/cybench_baselines_world.md)."""
+    return _cy_scores(_cy_pred_files())
+
+
+@st.cache_data
+def _cy_cv_tables(files: tuple[tuple[str, float], ...]) -> dict:
+    from src import cybench as cb
+    out = {}
+    for f, _ in files:
+        r = pd.read_parquet(f)
+        r = r[r["role"] == "test"]
+        name = Path(f).stem
+        if name == "trend_none":
+            r = r.assign(pred=r["trend"])
+        for subset, rr in (("all years", r), ("CV years 2018–2023", r[r["year"].between(2018, 2023)])):
+            out[(name, subset)] = cb.region_cv_tables(rr)
+    return out
+
+
+def cy_world_cv_tables() -> dict:
+    """{(run, subset): (groups, cells)} test scores of the world region models with the field-CV metrics
+    (src/cybench.py region_cv_tables -> src/cv.py scores; cells with >= 10 regions); read live."""
+    return _cy_cv_tables(_cy_pred_files())
