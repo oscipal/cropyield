@@ -49,14 +49,34 @@ LSTM runs (method names):
                         subsampling); balancing moves into the loss: weight 1 / sqrt(region-years of the group),
                         normalised to mean 1 (the val loss weights the groups by sqrt of their size alike)
     lstm_conv_reg_full_big   as lstm_conv_reg_full, larger: LSTM 128 units, conv 64 channels, head 128
+    lstm_conv_reg_full_clean as lstm_conv_reg_full, but the network neither trains nor stops on flagged labels
+                        (docs/cybench_data_audit.md): values equal to the unit's year before, units with a level jump,
+                        units on an empty crop mask. Trend, SD and the test set stay as in the reference (paired;
+                        excluded units still get their own trend). Needs audit_units.parquet (07_data_audit.py).
     lstm_conv_reg_full_attn  as lstm_conv_reg_full, plus attention pooling over time: a learned score per conv step
                         (v . tanh(W o_t)) of the LSTM outputs o_t, softmax over the 102 steps, the weighted mean
                         of o_t joins the last hidden state at the head; mean attention per group and fold of the
                         test region-years -> <work_dir>/cybench/attention/<run>.parquet (step j = window day stride x j, column stride)
+    lstm_conv_reg_full_clean_attn  the same on top of lstm_conv_reg_full_clean
     lstm_conv_reg_full_attn4    as lstm_conv_reg_full_attn with 4 attention heads (4 learned scores per step, 4
                         weighted means of o_t join the last hidden state; saved attention = mean over the heads)
     lstm_conv_reg_full_attn_st3 as lstm_conv_reg_full_attn with conv stride 3 (170 steps of 3 days instead of 102 x 5)
     lstm_conv_reg_full_attn_h128 as lstm_conv_reg_full_attn with LSTM hidden size 128 (head 64 as before)
+    Data-caveat runs, each one change on top of lstm_conv_reg_full_attn (user 2026-11-15):
+    lstm_conv_reg_full_attn_share  + crop share of the unit as a static input, sqrt(share / 100) (WorldCereal crop
+                        area / unit area; lets the model learn how far to trust the mixed NDVI; a field = 1)
+    lstm_conv_reg_full_attn_env    NDVI upper envelope against cloud dips (no QA mask in CY-Bench): per series over the
+                        observations, ENV["iter"] times y = max(y, Savitzky-Golay(y)), then one final SG pass, then
+                        daily interpolation as before (cached in region_daily_world/ndvi_env.npy)
+    lstm_conv_reg_full_attn_huber  Huber training loss (2 x huber, delta HUBER on the z-scored target: = squared error
+                        below delta, linear above) against label noise; early stopping on the squared error as before
+    lstm_conv_reg_full_attn_uslope trend with unit slopes partially pooled to the group slope (empirical Bayes:
+                        b_u = b_g + tau2 / (tau2 + s2 / Sxx_u) (b_u,raw - b_g)); new units / units with < 3 years
+                        keep the group slope. Changes trend, target and test trend; does not carry over to new fields
+    lstm_conv_reg_full_clean_cs  + crop-share loss weight min(1, max(SHARE_FLOOR, share / SHARE_FULL)) per
+                        region-year (share = WorldCereal crop area / unit area, docs/cybench_crop_share.md),
+                        normalised to mean 1 within each group (no group gets heavier; user 2026-11-14: no extra
+                        Europe weight yet), times the group weight
     lstm_conv_reg_3v    + early stopping on three val years (the next three, cyclic; all left out of training)
 Outputs: <work_dir>/cybench/baselines_world/<method>_<variant>.parquet (role, fold, series, crop, country, adm_id,
 year, obs, trend, pred), docs/cybench_baselines_world.md (val and test side by side).
@@ -65,6 +85,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import functools
 import json
 import sys
 import time
@@ -109,15 +130,31 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True},
              "lstm_conv_reg_full_big": {"conv": True, "reg": True, "val_years": 1, "full": True,
                                         "hidden": 128, "channels": 64, "head": 128},
+             "lstm_conv_reg_full_clean": {"conv": True, "reg": True, "val_years": 1, "full": True, "clean": True},
+             "lstm_conv_reg_full_clean_cs": {"conv": True, "reg": True, "val_years": 1, "full": True, "clean": True,
+                                             "share_weight": True},
              "lstm_conv_reg_full_attn": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True},
+             "lstm_conv_reg_full_clean_attn": {"conv": True, "reg": True, "val_years": 1, "full": True, "clean": True,
+                                               "attn": True},
              "lstm_conv_reg_full_attn4": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
                                           "attn_heads": 4},
              "lstm_conv_reg_full_attn_st3": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
                                              "stride": 3},
              "lstm_conv_reg_full_attn_h128": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
-                                              "hidden": 128}}
+                                              "hidden": 128},
+             "lstm_conv_reg_full_attn_share": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                               "share_input": True},
+             "lstm_conv_reg_full_attn_env": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                             "ndvi_env": True},
+             "lstm_conv_reg_full_attn_huber": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                               "huber": True},
+             "lstm_conv_reg_full_attn_uslope": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                                "unit_slope": True}}
+SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
+ENV = {"window": 9, "order": 2, "iter": 3, "final": 5}   # NDVI upper envelope (Savitzky-Golay, in observations)
+HUBER = 1.5
 REG = {"dropout": 0.4, "wd": 1e-3, "noise": 0.1, "shift": 10, "ndvi_scale": 0.25, "ndvi_offset": 0.1}
 
 
@@ -139,7 +176,25 @@ def load_data(work: Path) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
     rows = y.merge(series, on=["crop", "country", "adm_id"])[["series", "crop", "country", "adm_id", "year", "yield"]]
     rows["start"] = cb.first_index(rows["year"].to_numpy())
     rows["group"] = rows["crop"] + " " + rows["country"]
-    return X, series, rows.reset_index(drop=True)
+    rows = rows.reset_index(drop=True)
+    # label flags of the data audit (used by the *_clean runs) and the crop share (*_cs)
+    o = rows.sort_values(["series", "year"])
+    same = ((o["series"] == o["series"].shift()) & (o["year"] == o["year"].shift() + 1)
+            & np.isclose(o["yield"], o["yield"].shift()))
+    rows["same_prev"] = same.reindex(rows.index).to_numpy()
+    key = ["crop", "country", "adm_id"]
+    au = cyb / "audit_units.parquet"
+    if au.exists():
+        u = pd.read_parquet(au, columns=key + ["jump", "mask0"]).drop_duplicates(key)
+        rows = rows.merge(u, on=key, how="left")
+    else:
+        rows["jump"], rows["mask0"] = np.nan, np.nan
+    rows["flagged"] = (rows["same_prev"] | rows["jump"].fillna(False).astype(bool)
+                       | rows["mask0"].fillna(False).astype(bool))
+    cm = pd.read_parquet(cyb / "crop_mask.parquet", columns=key + ["crop_area_percentage"]).drop_duplicates(key)
+    rows = rows.merge(cm, on=key, how="left").rename(columns={"crop_area_percentage": "share"})
+    rows["share"] = rows["share"].fillna(rows["share"].median())
+    return X, series, rows
 
 
 def folds(rows: pd.DataFrame, val_years: int = 1) -> list[tuple[int, list[int]]]:
@@ -149,16 +204,27 @@ def folds(rows: pd.DataFrame, val_years: int = 1) -> list[tuple[int, list[int]]]
 
 
 # ---------------------------------------------------------------------------------------------------- trend
-def trend(train: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
-    """Unit intercept + one slope per group, fitted on train, evaluated for rows (new units: group mean intercept)."""
+def trend(train: pd.DataFrame, rows: pd.DataFrame, unit_slope: bool = False) -> np.ndarray:
+    """Unit intercept + one slope per group, fitted on train, evaluated for rows (new units: group mean intercept).
+    unit_slope: unit slopes partially pooled to the group slope (empirical Bayes, see lstm_conv_reg_full_attn_uslope)."""
     out = np.full(len(rows), np.nan)
     for g, d in train.groupby("group"):
         x = d["year"] - d.groupby("series")["year"].transform("mean")
         v = d["yield"] - d.groupby("series")["yield"].transform("mean")
         b = (x * v).sum() / (x * x).sum() if (x * x).sum() > 0 else 0.0
-        icpt = (d.groupby("series")["yield"].mean() - b * d.groupby("series")["year"].mean())
+        bu = pd.Series(b, index=d["series"].unique())
+        if unit_slope:
+            sxx, sxv, n = (x * x).groupby(d["series"]).sum(), (x * v).groupby(d["series"]).sum(), d.groupby("series").size()
+            ok = (n >= 3) & (sxx > 0)
+            if ok.sum() >= 3:
+                s2 = ((v - b * x) ** 2).sum() / max(len(d) - len(n) - 1, 1)     # residual variance of the group fit
+                raw = sxv[ok] / sxx[ok]
+                tau2 = max(float(((raw - b) ** 2).mean() - (s2 / sxx[ok]).mean()), 0.0)   # between-unit slope var.
+                bu[ok[ok].index] = b + tau2 / (tau2 + s2 / sxx[ok]) * (raw - b)
+        icpt = d.groupby("series")["yield"].mean() - bu * d.groupby("series")["year"].mean()
         m = (rows["group"] == g).to_numpy()
-        out[m] = rows.loc[m, "series"].map(icpt).fillna(icpt.mean()).to_numpy() + b * rows.loc[m, "year"].to_numpy()
+        r = rows.loc[m, "series"]
+        out[m] = r.map(icpt).fillna(icpt.mean()).to_numpy() + r.map(bu).fillna(b).to_numpy() * rows.loc[m, "year"].to_numpy()
     return out
 
 
@@ -209,13 +275,39 @@ def ridge_fit_predict(F: np.ndarray, z: np.ndarray, yrs: np.ndarray, Fp: np.ndar
 
 
 # ---------------------------------------------------------------------------------------------------- lstm
+def ndvi_envelope(X, work: Path) -> np.ndarray:
+    """Daily NDVI upper envelope per series (ENV), (series, days) float16, cached next to the cube."""
+    f = work / "cybench" / "region_daily_world" / "ndvi_env.npy"
+    if f.exists():
+        return np.load(f)
+    from scipy.signal import savgol_filter
+    print("building ndvi_env.npy", flush=True)
+    iv, io = cb.FEATURES.index("ndvi"), cb.FEATURES.index("ndvi_obs")
+    out = np.empty(X.shape[:2], np.float16)
+    for s in range(X.shape[0]):
+        v, o = np.asarray(X[s, :, iv], np.float32), np.asarray(X[s, :, io])
+        day = np.flatnonzero(o > 0)
+        if len(day) < ENV["window"]:
+            out[s] = v
+            continue
+        y = v[day]
+        for _ in range(ENV["iter"]):
+            y = np.maximum(y, savgol_filter(y, ENV["window"], ENV["order"]))
+        y = savgol_filter(y, ENV["final"], ENV["order"])
+        out[s] = cb.ndvi_daily(day, y, X.shape[1])[0]
+    np.save(f, out)
+    return out
+
+
 class Batcher:
     """Region-year windows gathered on the GPU from the daily cube of one variant."""
 
     def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev,
-                 country: bool = True):
+                 country: bool = True, share: np.ndarray | None = None, ndvi_env: np.ndarray | None = None):
         fi = [cb.FEATURES.index(f) for f in feats]
         self.X = torch.from_numpy(np.ascontiguousarray(X[:, :, fi])).to(dev)          # float16
+        if ndvi_env is not None:   # NDVI upper envelope in place of the raw NDVI (lstm_conv_reg_full_attn_env)
+            self.X[:, :, feats.index("ndvi")] = torch.from_numpy(ndvi_env).to(dev)
         self.cum = [feats.index(c) for c in ((cum,) if isinstance(cum, str) else (cum or ()))]   # cumulated inputs
         self.ndvi = feats.index("ndvi") if "ndvi" in feats else None
         self.flag = feats.index("ndvi_obs") if "ndvi_obs" in feats else None
@@ -233,6 +325,8 @@ class Batcher:
         if loc:
             ll = series[["lat", "lon"]].to_numpy(np.float64)
             st.append(cb.location_encoding(ll[:, 0], ll[:, 1]))
+        if share is not None:   # crop share per series (lstm_conv_reg_full_attn_share)
+            st.append(np.sqrt(np.clip(share, 0, 100) / 100)[:, None].astype(np.float32))
         self.S = torch.from_numpy(np.concatenate(st, axis=1)).to(dev)
         self.cum_mu = self.cum_sd = None
         if self.cum:
@@ -327,6 +421,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     p = 1.0 / np.bincount(gcode)[gcode]
     p /= p.sum()
     w = 1.0 / np.sqrt(np.bincount(gcode)[gcode])          # full passes: loss weight per region-year
+    if "lw" in tr:                                          # extra weight (crop share)
+        w = w * tr["lw"].to_numpy()
     tw = torch.from_numpy((w / w.mean()).astype(np.float32)).to(dev)
 
     attn_out = []   # attention weights of the last predict() call (attention models only)
@@ -356,7 +452,11 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
                 continue
             xd, xs = B(ts[i], tt[i], aug=opts["reg"])
             with torch.autocast("cuda", dtype=torch.float16):
-                err2 = (model(xd, xs).float() - tz[i]) ** 2
+                err = model(xd, xs).float() - tz[i]
+                if opts.get("huber"):   # 2 x huber: squared error below HUBER, linear above
+                    err2 = 2 * torch.nn.functional.huber_loss(err, torch.zeros_like(err), reduction="none", delta=HUBER)
+                else:
+                    err2 = err ** 2
                 loss = (err2 * tw[i]).mean() if full else err2.mean()
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
@@ -411,8 +511,13 @@ def run(args, work: Path) -> None:
         t0 = time.time()
         feats, cum, loc = VARIANTS.get(variant, (None, None, False))
         F = bin_features(X, rows, feats, cum, series, loc) if method == "ridge" else None
-        B = Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY) if method in LSTM_RUNS else None
         opts = LSTM_RUNS.get(method, {"val_years": 1})
+        share = (rows.groupby("series")["share"].first().reindex(range(len(series)))
+                 .fillna(rows["share"].median()).to_numpy() if opts.get("share_input") else None)
+        env = ndvi_envelope(X, work) if opts.get("ndvi_env") else None
+        B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env)
+             if method in LSTM_RUNS else None)
+        tfun = functools.partial(trend, unit_slope=opts.get("unit_slope", False))
         fl = [f for f in folds(rows, opts["val_years"]) if not args.folds or f[0] in args.folds]
         # finished folds are saved after each fold (<dst>.partial.parquet) and skipped on a restart
         part = dst.with_suffix(".partial.parquet")
@@ -434,7 +539,7 @@ def run(args, work: Path) -> None:
             seen = set(tr["group"])
             parts = {"test": rows[(rows["year"] == T) & rows["group"].isin(seen)],
                      "val": rows[(rows["year"] == Vs[0]) & rows["group"].isin(seen)]}
-            tr_trend = trend(tr, tr)
+            tr_trend = tfun(tr, tr)
             resid = tr["yield"].to_numpy() - tr_trend
             sd = pd.Series(resid).groupby(tr["group"].to_numpy()).std()
             sd = sd.where(sd > 0).fillna(sd.median())      # groups with a single training value
@@ -452,8 +557,17 @@ def run(args, work: Path) -> None:
                                                                 F[d.index[md]])
             elif method in LSTM_RUNS:
                 va = rows[rows["year"].isin(Vs) & rows["group"].isin(seen)]   # early stopping on all val years
-                zva = (va["yield"].to_numpy() - trend(tr, va)) / va["group"].map(sd).to_numpy()
-                ens = [lstm_member(B, tr, ztr, va, zva, [parts["test"], parts["val"]], seed, opts)
+                zva = (va["yield"].to_numpy() - tfun(tr, va)) / va["group"].map(sd).to_numpy()
+                trn, ztrn = tr, ztr
+                if opts.get("clean"):   # flagged labels neither train nor stop the network (trend / test unchanged)
+                    if rows["jump"].isna().all():
+                        raise SystemExit("run scripts/cybench/07_data_audit.py first (audit_units.parquet)")
+                    k, kv = ~tr["flagged"].to_numpy(), ~va["flagged"].to_numpy()
+                    trn, ztrn, va, zva = tr[k], ztr[k], va[kv], zva[kv]
+                if opts.get("share_weight"):   # within-group weights (mean 1 per group: no group gets heavier)
+                    lw = pd.Series(np.clip(trn["share"].to_numpy() / SHARE_FULL, SHARE_FLOOR, 1.0), index=trn.index)
+                    trn = trn.assign(lw=lw / lw.groupby(trn["group"]).transform("mean"))
+                ens = [lstm_member(B, trn, ztrn, va, zva, [parts["test"], parts["val"]], seed, opts)
                        for seed in range(args.seed_offset, args.seed_offset + args.members)]
                 preds["test"] = np.mean([e[0] for e in ens], axis=0)
                 preds["val"] = np.mean([e[1] for e in ens], axis=0)
@@ -468,7 +582,7 @@ def run(args, work: Path) -> None:
                         att = pd.concat([pd.read_parquet(af).query("fold != @T"), att], ignore_index=True)
                     att.to_parquet(af, index=False)
             for role, d in parts.items():
-                tv = trend(tr, d)
+                tv = tfun(tr, d)
                 pr = tv + preds[role] * d["group"].map(sd).to_numpy()
                 res.append(d[["series", "crop", "country", "adm_id", "year"]].assign(
                     role=role, fold=T, obs=d["yield"].to_numpy(), trend=tv, pred=pr))
