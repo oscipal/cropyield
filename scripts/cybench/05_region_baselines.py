@@ -49,6 +49,14 @@ LSTM runs (method names):
                         subsampling); balancing moves into the loss: weight 1 / sqrt(region-years of the group),
                         normalised to mean 1 (the val loss weights the groups by sqrt of their size alike)
     lstm_conv_reg_full_big   as lstm_conv_reg_full, larger: LSTM 128 units, conv 64 channels, head 128
+    lstm_conv_reg_full_attn  as lstm_conv_reg_full, plus attention pooling over time: a learned score per conv step
+                        (v . tanh(W o_t)) of the LSTM outputs o_t, softmax over the 102 steps, the weighted mean
+                        of o_t joins the last hidden state at the head; mean attention per group and fold of the
+                        test region-years -> <work_dir>/cybench/attention/<run>.parquet (step j = window day stride x j, column stride)
+    lstm_conv_reg_full_attn4    as lstm_conv_reg_full_attn with 4 attention heads (4 learned scores per step, 4
+                        weighted means of o_t join the last hidden state; saved attention = mean over the heads)
+    lstm_conv_reg_full_attn_st3 as lstm_conv_reg_full_attn with conv stride 3 (170 steps of 3 days instead of 102 x 5)
+    lstm_conv_reg_full_attn_h128 as lstm_conv_reg_full_attn with LSTM hidden size 128 (head 64 as before)
     lstm_conv_reg_3v    + early stopping on three val years (the next three, cyclic; all left out of training)
 Outputs: <work_dir>/cybench/baselines_world/<method>_<variant>.parquet (role, fold, series, crop, country, adm_id,
 year, obs, trend, pred), docs/cybench_baselines_world.md (val and test side by side).
@@ -100,7 +108,14 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_3v": {"conv": True, "reg": True, "val_years": 3},
              "lstm_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True},
              "lstm_conv_reg_full_big": {"conv": True, "reg": True, "val_years": 1, "full": True,
-                                        "hidden": 128, "channels": 64, "head": 128}}
+                                        "hidden": 128, "channels": 64, "head": 128},
+             "lstm_conv_reg_full_attn": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True},
+             "lstm_conv_reg_full_attn4": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                          "attn_heads": 4},
+             "lstm_conv_reg_full_attn_st3": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                             "stride": 3},
+             "lstm_conv_reg_full_attn_h128": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                              "hidden": 128}}
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
 REG = {"dropout": 0.4, "wd": 1e-3, "noise": 0.1, "shift": 10, "ndvi_scale": 0.25, "ndvi_offset": 0.1}
@@ -262,16 +277,32 @@ class ConvLSTM(torch.nn.Module):
     """Learned compression of the daily inputs (Conv1d over time, CONV) in front of LSTMv2."""
 
     def __init__(self, n_dyn: int, n_static: int, dropout: float, channels: int | None = None,
-                 hidden: int | None = None, head: int | None = None):
+                 hidden: int | None = None, head: int | None = None, attn: bool = False, heads: int = 1,
+                 stride: int | None = None):
         super().__init__()
-        c, k, st = channels or CONV["channels"], CONV["kernel"], CONV["stride"]
+        c, k, st = channels or CONV["channels"], CONV["kernel"], stride or CONV["stride"]
+        h, hd = hidden or HP["hidden"], head or HP["head"]
         self.conv = torch.nn.Sequential(torch.nn.Conv1d(n_dyn, c, k, stride=st, padding=k // 2),
                                         torch.nn.BatchNorm1d(c), torch.nn.ReLU(), torch.nn.Dropout(dropout))
-        self.lstm = LSTMv2(c + n_static, hidden_size=hidden or HP["hidden"], num_layers=HP["layers"],
-                           head_size=head or HP["head"], dropout=dropout)
+        self.lstm = LSTMv2(c + n_static, hidden_size=h, num_layers=HP["layers"], head_size=hd, dropout=dropout)
+        self.attn = None
+        self.last_attn = None    # (batch, steps) attention weights of the last forward pass
+        if attn:   # attention pooling over the LSTM outputs (one score per head); the means join the last state
+            self.attn = torch.nn.Sequential(torch.nn.Linear(h, h), torch.nn.Tanh(),
+                                            torch.nn.Linear(h, heads, bias=False))
+            self.lstm.head = torch.nn.Sequential(torch.nn.Linear((heads + 1) * h, hd), torch.nn.BatchNorm1d(hd), torch.nn.ReLU(),
+                                                 torch.nn.Dropout(dropout), torch.nn.Linear(hd, 1))
 
     def forward(self, xd: torch.Tensor, xs: torch.Tensor) -> torch.Tensor:
-        return self.lstm(self.conv(xd.transpose(1, 2)).transpose(1, 2), xs)
+        z = self.conv(xd.transpose(1, 2)).transpose(1, 2)
+        if self.attn is None:
+            return self.lstm(z, xs)
+        z = torch.cat([z, xs[:, None, :].expand(-1, z.shape[1], -1)], dim=-1)
+        o, (hn, _) = self.lstm.lstm(z)                                      # o: (batch, steps, hidden)
+        a = torch.softmax(self.attn(o).float(), dim=1)                      # (batch, steps, heads)
+        self.last_attn = a.mean(-1).detach()
+        pooled = torch.einsum("bsk,bsh->bkh", a.to(o.dtype), o).flatten(1)  # (batch, heads x hidden)
+        return self.lstm.head(torch.cat([hn[-1], pooled], dim=-1)).squeeze(-1)
 
 
 def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame, zva: np.ndarray,
@@ -282,7 +313,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     dropout = REG["dropout"] if opts["reg"] else HP["dropout"]
     if opts["conv"]:
         model = ConvLSTM(B.n_dyn, B.S.shape[1], dropout, opts.get("channels"), opts.get("hidden"),
-                         opts.get("head")).to(dev)
+                         opts.get("head"), attn=opts.get("attn", False), heads=opts.get("attn_heads", 1),
+                         stride=opts.get("stride")).to(dev)
     else:
         model = LSTMv2(B.n_in, hidden_size=HP["hidden"], num_layers=HP["layers"], head_size=HP["head"],
                        dropout=dropout).to(dev)
@@ -297,14 +329,19 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     w = 1.0 / np.sqrt(np.bincount(gcode)[gcode])          # full passes: loss weight per region-year
     tw = torch.from_numpy((w / w.mean()).astype(np.float32)).to(dev)
 
+    attn_out = []   # attention weights of the last predict() call (attention models only)
+
     def predict(d: pd.DataFrame) -> np.ndarray:
         model.eval()
         s, t = (torch.from_numpy(d[c].to_numpy()).to(dev) for c in ("series", "start"))
         out = []
+        attn_out.clear()
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
             for a in range(0, len(d), 4096):
                 xd, xs = B(s[a:a + 4096], t[a:a + 4096])
                 out.append(model(xd, xs).float().cpu().numpy())
+                if getattr(model, "last_attn", None) is not None:
+                    attn_out.append(model.last_attn.cpu().numpy())
         return np.concatenate(out) if out else np.zeros(0)
 
     vg = va["group"].to_numpy()
@@ -341,7 +378,15 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
             if bad >= HP["patience"]:
                 break
     model.load_state_dict(best_state)
-    return [predict(d) for d in pred_rows]
+    preds = []
+    attn = None
+    for i, d in enumerate(pred_rows):
+        preds.append(predict(d))
+        if i == 0 and attn_out:
+            attn = np.concatenate(attn_out)          # attention of the first prediction set (test)
+    if attn is not None:
+        opts.setdefault("_attn", []).append(attn)
+    return preds
 
 
 # ---------------------------------------------------------------------------------------------------- run
@@ -375,6 +420,12 @@ def run(args, work: Path) -> None:
         done = set(res[0]["fold"]) if res else set()
         if done:
             print(f"  resuming {dst.name}: folds {sorted(done)} done", flush=True)
+        # attention profiles (attention runs): <work_dir>/cybench/attention/<run>.parquet, rebuilt unless resuming
+        af = work / "cybench" / "attention" / f"{dst.stem}{'__folds' if args.folds else ''}.parquet"
+        if opts.get("attn"):
+            af.parent.mkdir(exist_ok=True)
+            if not done:
+                af.unlink(missing_ok=True)
         for T, Vs in fl:
             if T in done:
                 continue
@@ -406,6 +457,16 @@ def run(args, work: Path) -> None:
                        for seed in range(args.seed_offset, args.seed_offset + args.members)]
                 preds["test"] = np.mean([e[0] for e in ens], axis=0)
                 preds["val"] = np.mean([e[1] for e in ens], axis=0)
+                if opts.get("_attn"):   # mean attention over members and the group's test region-years
+                    w = np.mean(opts.pop("_attn"), axis=0)
+                    g = parts["test"]["group"].to_numpy()
+                    att = pd.concat([pd.DataFrame({"fold": T, "group": k, "step": np.arange(w.shape[1]),
+                                                   "weight": w[g == k].mean(0), "n": int((g == k).sum()),
+                                                   "stride": opts.get("stride", CONV["stride"])})
+                                     for k in np.unique(g)], ignore_index=True)
+                    if af.exists():
+                        att = pd.concat([pd.read_parquet(af).query("fold != @T"), att], ignore_index=True)
+                    att.to_parquet(af, index=False)
             for role, d in parts.items():
                 tv = trend(tr, d)
                 pr = tv + preds[role] * d["group"].map(sd).to_numpy()
