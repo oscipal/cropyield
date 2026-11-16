@@ -439,10 +439,9 @@ def _paired(a: pd.Series, b: pd.Series) -> str:
 def report_world(work: Path, out_md: Path) -> None:
     """Test scores only (user, 2026-11-14). Main metrics = those of the field CV (src/cv.py, user 2026-11-14): median
     group R² and cell R² per crop x country (x year), rRMSE, bias, cells with >= 10 regions, paired differences to
-    REF_RUN; skill and year r as secondary. Medians over Europe (main view), all groups and our AR / BR / DE."""
-    d = work / "cybench" / "baselines_world"
-    runs = {f.stem: pd.read_parquet(f) for f in sorted(d.glob("*.parquet"))
-            if "__folds" not in f.stem and ".partial" not in f.name}
+    REF_RUN; skill and year r as secondary. Medians over Europe (main view), all groups and our AR / BR / DE. Runs
+    with a seed repeat (_s1) also get a 6-member row <run>_6m (cb.region_runs)."""
+    runs = cb.region_runs(work / "cybench" / "baselines_world")   # incl. <run>_6m for runs with a seed repeat
     if not runs:
         print("no predictions yet")
         return
@@ -481,7 +480,9 @@ def report_world(work: Path, out_md: Path) -> None:
          "Secondary: *skill* = 1 − SSE / SSE of the region's trend, *year r* = r over the years of the mean deviation "
          "from the trend. The trend row shows how much of R² the trend alone gives (region level + technology slope). "
          "Noise from a seed repeat (Europe): per group |Δ group R²| median 0.02, p90 0.07; an improvement needs a paired "
-         "median group R² gain clearly > 0.02, better in ≥ 2/3 of the groups, and cell R² not worse.", ""]
+         "median group R² gain clearly > 0.02, better in ≥ 2/3 of the groups, and cell R² not worse. *_6m* rows = "
+         "6-member ensembles (mean of a run and its seed repeat _s1); their *vs ref* is against the 3-member reference, "
+         f"so compare them with `{REF_RUN}_6m` (6 members of the reference).", ""]
     for subset in ("all years", "CV years 2018–2023"):
         for label, keep in sets.items():
             L += [f"## Test, {subset}, {label}", "",

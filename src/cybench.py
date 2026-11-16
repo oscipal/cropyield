@@ -211,6 +211,21 @@ def region_scores(d: pd.DataFrame) -> pd.Series:
                       "n": len(d), "years": d["year"].nunique()})
 
 
+def region_runs(d: Path) -> dict[str, pd.DataFrame]:
+    """Prediction files of the world region runs (scripts/cybench/05_region_baselines.py) by run name, plus
+    '<run>_6m' for every run with a seed repeat '<run>_s1': the mean prediction of the two 3-member ensembles, i.e. the
+    6-member ensemble (same trend; one-member-set test files and partial files left out)."""
+    runs = {f.stem: pd.read_parquet(f) for f in sorted(d.glob("*.parquet"))
+            if "__folds" not in f.stem and ".partial" not in f.name}
+    key = ["series", "year", "role", "fold"]
+    for n in [n for n in runs if n + "_s1" in runs]:
+        a, b = runs[n], runs[n + "_s1"]
+        m = a.merge(b[key + ["pred"]], on=key, suffixes=("", "_s1"), validate="one_to_one")
+        if len(m) == len(a) == len(b):
+            runs[n + "_6m"] = m.assign(pred=(m["pred"] + m["pred_s1"]) / 2).drop(columns="pred_s1")
+    return runs
+
+
 def region_cv_tables(r: pd.DataFrame, min_regions: int = 10) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Field-CV metrics (src/cv.py scores) on region predictions (columns crop, country, series, year, obs, pred):
     groups = crop x country over all years pooled (r2, rrmse, bias), cells = crop x country x year across the regions

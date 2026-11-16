@@ -1219,12 +1219,17 @@ def _cy_pred_files() -> tuple[tuple[str, float], ...]:
 
 
 @st.cache_data
+def _cy_runs(files: tuple[tuple[str, float], ...]) -> dict[str, pd.DataFrame]:
+    """Region-run predictions incl. the 6-member '<run>_6m' averages (src/cybench.py region_runs); files = cache key."""
+    from src import cybench as cb
+    return cb.region_runs(CYB / "baselines_world") if files else {}
+
+
+@st.cache_data
 def _cy_scores(files: tuple[tuple[str, float], ...]) -> pd.DataFrame:
     from src import cybench as cb
     rows = []
-    for f, _ in files:
-        r = pd.read_parquet(f)
-        name = Path(f).stem
+    for name, r in _cy_runs(files).items():
         for subset, rr in (("all years", r), ("CV years 2018–2023", r[r["year"].between(2018, 2023)])):
             for (role, g), dd in rr.groupby(["role", rr["crop"] + " " + rr["country"]]):
                 if dd["year"].nunique() >= 3:
@@ -1243,10 +1248,8 @@ def cy_world_scores() -> pd.DataFrame:
 def _cy_cv_tables(files: tuple[tuple[str, float], ...]) -> dict:
     from src import cybench as cb
     out = {}
-    for f, _ in files:
-        r = pd.read_parquet(f)
+    for name, r in _cy_runs(files).items():
         r = r[r["role"] == "test"]
-        name = Path(f).stem
         if name == "trend_none":
             r = r.assign(pred=r["trend"])
         for subset, rr in (("all years", r), ("CV years 2018–2023", r[r["year"].between(2018, 2023)])):
