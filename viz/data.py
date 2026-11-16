@@ -1131,6 +1131,15 @@ def cy_audit() -> dict[str, pd.DataFrame] | None:
     return parts if all(v is not None for v in parts.values()) else None
 
 
+@st.cache_data(ttl=120)
+def cy_attention() -> dict[str, pd.DataFrame]:
+    """Mean attention per group, fold and conv step of the attention runs (scripts/cybench/05_region_baselines.py,
+    <work_dir>/cybench/attention/<run>.parquet; step j = window day 5 j)."""
+    d = CYB / "attention"
+    return {f.stem: pd.read_parquet(f) for f in sorted(d.glob("*.parquet")) if "__folds" not in f.stem} \
+        if d.exists() else {}
+
+
 @st.cache_data
 def cy_crop_share() -> dict[str, pd.DataFrame] | None:
     """Crop share vs the NDVI / fPAR yield signal (scripts/cybench/08_crop_share.py): bins and groups."""

@@ -524,13 +524,37 @@ with tabs[5]:
 
 # ======================================================================== 7. region models (whole world)
 RUN_LABEL = {"trend_none": "trend (baseline)", "ridge_c_loc": "ridge, indices", "ridge_d_loc": "ridge, anomalies",
-             "lstm_conv_reg_full_c_loc": "LSTM, indices (reference)", "lstm_conv_reg_full_d_loc": "LSTM, anomalies",
+             "lstm_conv_reg_full_c_loc": "LSTM, indices (old reference)", "lstm_conv_reg_full_d_loc": "LSTM, anomalies",
              "lstm_conv_reg_full_c_loc_s1": "LSTM, indices (seed repeat)",
+             "lstm_conv_reg_full_c_loc_6m": "LSTM, indices, 6 members (both seeds)",
+             "lstm_conv_reg_full_attn_c_loc_6m": "LSTM, indices + attention pooling, 6 members (both seeds)",
+             "lstm_conv_reg_full_attn_uslope_c_loc_6m": "LSTM, indices + attention pooling, pooled unit trend slopes, "
+                                                        "6 members (both seeds)",
              "lstm_conv_reg_full_big_c_loc": "LSTM, indices, larger (128 / 64)",
              "lstm_conv_reg_full_c_loconly": "LSTM, indices, location without country",
              "lstm_conv_reg_full_cd_loc": "LSTM, indices + anomalies",
-             "lstm_conv_reg_full_cw_loc": "LSTM, indices + raw weather"}
-REF = "lstm_conv_reg_full_c_loc"
+             "lstm_conv_reg_full_cw_loc": "LSTM, indices + raw weather",
+             "lstm_conv_reg_full_clean_c_loc": "LSTM, indices, flagged labels left out of training",
+             "lstm_conv_reg_full_clean_cs_c_loc": "LSTM, indices, flagged labels out + crop-share weight",
+             "lstm_conv_reg_full_attn_c_loc": "LSTM, indices + attention pooling",
+             "lstm_conv_reg_full_attn_c_loc_s1": "LSTM, indices + attention pooling (seed repeat)",
+             "tf_conv_reg_full_c_loc": "Transformer, indices (full temporal attention)",
+             "tf_conv_reg_full_wu_c_loc": "Transformer, indices, lr 3e-4 + warm-up",
+             "lstm_conv_reg_full_clean_attn_c_loc": "LSTM, indices, flagged labels out + attention pooling",
+             "lstm_conv_reg_full_attn4_c_loc": "LSTM, indices + attention pooling, 4 heads",
+             "lstm_conv_reg_full_attn_st3_c_loc": "LSTM, indices + attention pooling, 3-day conv steps",
+             "lstm_conv_reg_full_attn_h128_c_loc": "LSTM, indices + attention pooling, hidden 128",
+             "lstm_conv_reg_full_attn_share_c_loc": "LSTM, indices + attention pooling + crop share input",
+             "lstm_conv_reg_full_attn_env_c_loc": "LSTM, indices + attention pooling, NDVI upper envelope",
+             "lstm_conv_reg_full_attn_huber_c_loc": "LSTM, indices + attention pooling, Huber loss",
+             "lstm_conv_reg_full_attn_uslope_c_loc": "LSTM, indices + attention pooling, pooled unit trend slopes (reference)",
+             "lstm_conv_reg_full_attn_uslope_c_loc_s1": "LSTM, indices + attention pooling, pooled unit trend slopes "
+                                                        "(seed repeat)",
+             "lstm_conv_reg_full_attn_uslope_usd_c_loc": "reference + target scaled per unit",
+             "lstm_conv_reg_full_attn_uslope_lr5_c_loc": "reference, learning rate 5e-4",
+             "lstm_conv_reg_full_attn_uslope_do3_c_loc": "reference, dropout 0.3 / weight decay 1e-4",
+             "lstm_conv_reg_full_attn_uslope_noaug_c_loc": "reference without augmentation"}
+REF = "lstm_conv_reg_full_attn_uslope_c_loc"   # as REF_RUN in 05 (user 2026-11-16)
 with tabs[6]:
     tb = data.cy_world_cv_tables()
     sc = data.cy_world_scores()
@@ -640,3 +664,24 @@ with tabs[6]:
         st.plotly_chart(fig, width="stretch", key="cy_bl_map")
         st.caption("Test group R² per country. Blank: crop not in CY-Bench there, or no year with ≥ 10 regions.")
 
+        att = data.cy_attention()
+        if att:
+            st.markdown("**Where in the season the attention runs look**: attention weight per day of the input "
+                        "window (weight of a conv step / its days, 5 or 3; mean over the test region-years of a group "
+                        "and over the folds; the weights of one region-year sum to 1). Dates on the axis for a harvest in the year shown as 'Y'; the "
+                        "window runs from 30 Jul of the year before to 21 Dec of the harvest year.")
+            c = st.columns([1, 2])
+            run = c[0].selectbox("Run", list(att), format_func=lambda k: RUN_LABEL.get(k, k), key="cy_att_run")
+            a = att[run] if "stride" in att[run] else att[run].assign(stride=5)
+            a = a.groupby(["group", "step", "stride"], as_index=False)["weight"].mean()
+            a["weight"] = a["weight"] / a["stride"]
+            groups = sorted(a["group"].unique())
+            default = [g for g in ("wheat DE", "maize DE", "wheat FR", "maize BR", "wheat AR") if g in groups]
+            pick = c[1].multiselect("Groups", groups, default=default, key="cy_att_groups")
+            a = a[a["group"].isin(pick)]
+            a["date"] = pd.Timestamp("2001-07-30") + pd.to_timedelta(a["stride"] * a["step"], unit="D")
+            fig = px.line(a, x="date", y="weight", color="group", color_discrete_sequence=OKABE)
+            fig.update_xaxes(tickformat="%d %b", dtick="M1")
+            fig.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=30), yaxis_title="attention weight per day",
+                              xaxis_title="date in the window (Y−1 → Y)", legend_title="")
+            st.plotly_chart(fig, width="stretch", key="cy_att_plot")
