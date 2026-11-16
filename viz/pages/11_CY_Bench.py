@@ -1,5 +1,5 @@
 """CY-Bench: regional yield statistics for pretraining (plan .claude/plans/cybench.md). Coverage, our fields inside the
-CY-Bench regions, region vs field year anomalies, inputs, the year shifts (how and why) and the checks of all countries; every
+CY-Bench regions, region vs field year anomalies, inputs, the year shifts (how and why), the checks of all countries, the data audit; every
 panel reads the work_dir tables of scripts/cybench/ live (docs/cybench_*.md)."""
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ st.caption("CY-Bench v1.10 (Zenodo 17279151): subnational yield statistics of ma
 
 y = data.cy_yield()
 tabs = st.tabs(["Coverage", "Regions and our fields", "Inputs vs ours", "Year shifts", "World checks",
-                "Region models"])
+                "Data audit", "Region models"])
 
 # ======================================================================== 1. coverage
 with tabs[0]:
@@ -400,7 +400,129 @@ with tabs[4]:
         st.dataframe(wg[[c for c in cols if c in wg]].sort_values("region_years", ascending=False), width="stretch",
                      hide_index=True)
 
-# ======================================================================== 6. region models (whole world)
+# ======================================================================== 6. data audit
+AUDIT_METRICS = {   # column of audit_groups -> (label, percent?)
+    "same_prev": ("labels equal to the unit's year before", True),
+    "z_out": ("training target beyond ±4 SD", True),
+    "jump_rows": ("region-years of units with a level jump", False),
+    "copied_rows": ("region-years with values identical to another unit", False),
+    "nested_units": ("units whose centroid lies in another unit", False),
+    "mask0_rows": ("region-years on an empty crop mask", False),
+    "lost_no_input": ("region-years lost: unit without inputs", False),
+    "win_long_gap": ("windows with an NDVI gap > 32 days", True),
+    "win_last_obs_early": ("windows whose last NDVI is > 30 days before the end", True),
+    "ndvi_dips": ("NDVI cloud dips (share of observations)", True),
+    "ndvi_fpar_lag": ("NDVI − fPAR timing lag (days)", False),
+    "eos_after_window": ("seasons ending after the window", True),
+    "peak_to_eos_med": ("NDVI peak → WorldCereal eos (median days)", False),
+    "centroid_outside": ("units with the centroid outside their polygon", False),
+    "on_01": ("labels on a 0.1 t/ha grid", True),
+}
+with tabs[5]:
+    au = data.cy_audit()
+    if au is None:
+        st.info("Run `python -I scripts/cybench/07_data_audit.py` for this tab.")
+    else:
+        ag, uu, ef = au["groups"], au["units"], au["error_flags"]
+        ag = ag[ag["in_cube"] > 0].assign(group=lambda d: d["crop"] + " " + d["country"],
+                                          region=lambda d: np.where(d["europe"], "Europe",
+                                                                    np.where(d["country"].isin(OURS.values()),
+                                                                             "ours (AR / BR)", "other")))
+        st.markdown("The world data followed from the raw CY-Bench files to what the reference model receives: where "
+                    "region-years drop out, label artefacts, gaps and ranges of the inputs, the season inside the "
+                    "input window, and the reference model's test error on flagged region-years. Report: "
+                    "docs/cybench_data_audit.md.")
+        c = st.columns(4)
+        c[0].metric("Region-years used", f"{int(ag['in_cube'].sum()):,}")
+        c[1].metric("Lost: unit without inputs", f"{int(ag['lost_no_input'].sum()):,}")
+        c[2].metric("Before the input years", f"{int(au['groups']['years_before'].sum()):,}")
+        rep = (ag["same_prev"] * ag["in_cube"]).sum() / ag["in_cube"].sum()
+        c[3].metric("Labels equal to the year before", f"{100 * rep:.1f} %")
+
+        key = st.selectbox("Check per group", list(AUDIT_METRICS), format_func=lambda k: AUDIT_METRICS[k][0],
+                           key="cy_audit_metric")
+        lab, is_pct = AUDIT_METRICS[key]
+        d = ag.assign(v=ag[key] * (100 if is_pct else 1)).sort_values("v")
+        fig = px.bar(d, x="v", y="group", color="region", orientation="h",
+                     color_discrete_map={"Europe": "#0072B2", "ours (AR / BR)": "#E69F00", "other": "#B8B8B8"},
+                     hover_data=["in_cube"])
+        fig.update_layout(height=60 + 14 * len(d), margin=dict(l=10, r=10, t=10, b=30),
+                          xaxis_title=lab + (" (%)" if is_pct else ""), yaxis_title="", legend_title="")
+        st.plotly_chart(fig, width="stretch", key="cy_audit_bars")
+
+        st.markdown("**Reference model's test error by data flag** (`lstm_conv_reg_full_c_loc`). *skill diff* = "
+                    "median over groups (≥ 30 flagged and ≥ 30 other test region-years) of skill flagged − skill "
+                    "rest; < 0: worse on flagged region-years. rRMSE pooled over all groups (dominated by BR maize).")
+        st.dataframe(ef.assign(share=100 * ef["share"], rrmse_flagged=100 * ef["rrmse_flagged"],
+                               rrmse_rest=100 * ef["rrmse_rest"]).round(3), width="stretch", hide_index=True,
+                     column_config={"share": st.column_config.NumberColumn("share %", format="%.1f"),
+                                    "rrmse_flagged": st.column_config.NumberColumn("rRMSE flagged %", format="%.1f"),
+                                    "rrmse_rest": st.column_config.NumberColumn("rRMSE rest %", format="%.1f")})
+
+        cs = data.cy_crop_share()
+        if cs is not None:
+            st.markdown("**Crop share vs the yield signal of NDVI and fPAR** (docs/cybench_crop_share.md): r of the "
+                        "within-unit yield anomaly with the season peak (max) / season mean of NDVI (~5 km MODIS) and "
+                        "fPAR (500 m, smoothed) over the 240 days before eos, pooled by the unit's crop share "
+                        "(WorldCereal crop area / unit area). Rising r = less signal where the crop covers little of "
+                        "the unit; fPAR shows whether finer, cleaner pixels lose less.")
+            region = st.radio("Units", ["all groups", "Europe"], horizontal=True, key="cy_cs_region")
+            pre = "eu_" if region == "Europe" else ""
+            b = cs["bins"]
+            long = pd.concat([pd.DataFrame({"crop share (%)": b["bin"].str.replace("(-0.001", "(0", regex=False),
+                                            "r": b[f"{pre}r_{v}"], "input": v.replace("_", " ")})
+                              for v in ("ndvi_max", "ndvi_mean", "fpar_max", "fpar_mean")])
+            fig = px.line(long, x="crop share (%)", y="r", color="input", markers=True,
+                          color_discrete_map={"ndvi max": "#0072B2", "ndvi mean": "#56B4E9", "fpar max": "#D55E00",
+                                              "fpar mean": "#E69F00"})
+            fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=30), yaxis_title="r with the yield anomaly",
+                              legend_title="")
+            st.plotly_chart(fig, width="stretch", key="cy_cs_bins")
+
+        st.markdown("**A unit's label series**: repeated values (same as the year before) in red; units with a level "
+                    "jump or identical values with another unit can be picked from the list.")
+        c = st.columns([1, 1, 2])
+        g = c[0].selectbox("Group", sorted(ag["group"]), index=sorted(ag["group"]).index("maize BR")
+                           if "maize BR" in set(ag["group"]) else 0, key="cy_audit_group")
+        crop, cc = g.split(" ")
+        yy = y[(y["crop"] == crop) & (y["country"] == cc)].sort_values(["adm_id", "year"])
+        yy = yy[yy["year"] >= 2002]
+        yy = yy.assign(rep=(yy["adm_id"] == yy["adm_id"].shift()) & (yy["year"] == yy["year"].shift() + 1)
+                       & np.isclose(yy["yield"], yy["yield"].shift()))
+        uf = uu[(uu["crop"] == crop) & (uu["country"] == cc)].set_index("adm_id")
+        nrep = yy.groupby("adm_id")["rep"].sum()
+        kind = c[1].radio("Units", ["most repeats", "level jump", "identical values", "empty crop mask"],
+                          key="cy_audit_kind")
+        if kind == "most repeats":
+            ids = nrep.sort_values(ascending=False).index[:200].tolist()
+        else:
+            col = {"level jump": "jump", "identical values": "copied", "empty crop mask": "mask0"}[kind]
+            ids = uf.index[uf[col].fillna(False).astype(bool)].tolist()
+        if not ids:
+            c[2].info("No unit with this flag in the group.")
+        else:
+            a = c[2].selectbox("Unit", ids, format_func=lambda i: f"{i} ({int(nrep.get(i, 0))} repeats)",
+                               key="cy_audit_unit")
+            s = yy[yy["adm_id"] == a]
+            fig = go.Figure()
+            fig.add_scatter(x=s["year"], y=s["yield"], mode="lines+markers", name="statistic",
+                            line=dict(color="#0072B2"))
+            r = s[s["rep"]]
+            fig.add_scatter(x=r["year"], y=r["yield"], mode="markers", name="same as the year before",
+                            marker=dict(color="#D55E00", size=11, symbol="circle-open", line=dict(width=2)))
+            med = y[(y["crop"] == crop) & (y["country"] == cc) & (y["year"] >= 2002)].groupby("year")["yield"].median()
+            fig.add_scatter(x=med.index, y=med.to_numpy(), mode="lines", name="group median",
+                            line=dict(color="#B8B8B8", dash="dot"))
+            fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=30), xaxis_title="our year",
+                              yaxis_title="t/ha", legend=dict(orientation="h", y=1.1))
+            st.plotly_chart(fig, width="stretch", key="cy_audit_series")
+            if a in uf.index:
+                u = uf.loc[a]
+                st.caption(f"crop area {u['crop_area']:.1f} km² · NDVI amplitude {u['ndvi_amp']:.2f} · level jump "
+                           f"{'yes' if u['jump'] else 'no'} · centroid inside own polygon "
+                           f"{'yes' if u['inside_own'] else 'no'}")
+
+# ======================================================================== 7. region models (whole world)
 RUN_LABEL = {"trend_none": "trend (baseline)", "ridge_c_loc": "ridge, indices", "ridge_d_loc": "ridge, anomalies",
              "lstm_conv_reg_full_c_loc": "LSTM, indices (reference)", "lstm_conv_reg_full_d_loc": "LSTM, anomalies",
              "lstm_conv_reg_full_c_loc_s1": "LSTM, indices (seed repeat)",
@@ -409,7 +531,7 @@ RUN_LABEL = {"trend_none": "trend (baseline)", "ridge_c_loc": "ridge, indices", 
              "lstm_conv_reg_full_cd_loc": "LSTM, indices + anomalies",
              "lstm_conv_reg_full_cw_loc": "LSTM, indices + raw weather"}
 REF = "lstm_conv_reg_full_c_loc"
-with tabs[5]:
+with tabs[6]:
     tb = data.cy_world_cv_tables()
     sc = data.cy_world_scores()
     if not tb:
@@ -517,3 +639,4 @@ with tabs[5]:
         fig.update_layout(height=420, margin=dict(l=0, r=0, t=0, b=0))
         st.plotly_chart(fig, width="stretch", key="cy_bl_map")
         st.caption("Test group R² per country. Blank: crop not in CY-Bench there, or no year with ≥ 10 regions.")
+

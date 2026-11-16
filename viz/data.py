@@ -1125,6 +1125,20 @@ def cy_world_groups() -> pd.DataFrame | None:
 
 
 @st.cache_data
+def cy_audit() -> dict[str, pd.DataFrame] | None:
+    """Data audit tables (scripts/cybench/07_data_audit.py): groups, units, test error by data flag."""
+    parts = {k: _cy_parquet(f"audit_{k}.parquet") for k in ("groups", "units", "error_flags")}
+    return parts if all(v is not None for v in parts.values()) else None
+
+
+@st.cache_data
+def cy_crop_share() -> dict[str, pd.DataFrame] | None:
+    """Crop share vs the NDVI / fPAR yield signal (scripts/cybench/08_crop_share.py): bins and groups."""
+    parts = {k: _cy_parquet(f"crop_share_{k}.parquet") for k in ("bins", "groups")}
+    return parts if all(v is not None for v in parts.values()) else None
+
+
+@st.cache_data
 def cy_field_adm() -> pd.DataFrame | None:
     """CY-Bench unit and matched statistic per field-year (scripts/cybench/02_overlap.py)."""
     return _cy_parquet("field_adm.parquet")
