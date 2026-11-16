@@ -79,6 +79,12 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope_lr5    learning rate 5e-4 (1e-3)
     lstm_conv_reg_full_attn_uslope_do3    dropout 0.3, weight decay 1e-4 (0.4, 1e-3)
     lstm_conv_reg_full_attn_uslope_noaug  no augmentation (window shift, input noise, NDVI scale / offset)
+    tf_conv_reg_full    as lstm_conv_reg_full_attn, but a transformer encoder replaces the LSTM (full temporal
+                        attention between the 102 conv steps): static inputs joined to every step, linear projection
+                        to TF["dim"], learned position embedding per step, TF["layers"] pre-norm encoder layers
+                        (TF["heads"] heads, feed-forward 2 x dim), then the attention pooling of the *_attn runs
+    tf_conv_reg_full_wu as tf_conv_reg_full with transformer-typical training: lr 3e-4, linear warm-up over the
+                        first epoch
     lstm_conv_reg_full_clean_cs  + crop-share loss weight min(1, max(SHARE_FLOOR, share / SHARE_FULL)) per
                         region-year (share = WorldCereal crop area / unit area, docs/cybench_crop_share.md),
                         normalised to mean 1 within each group (no group gets heavier; user 2026-11-14: no extra
@@ -163,7 +169,11 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_full_attn_uslope_do3": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                     "dropout": 0.3, "wd": 1e-4},
              "lstm_conv_reg_full_attn_uslope_noaug": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
-                                                      "aug": False}}
+                                                      "aug": False},
+             "tf_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True},
+             "tf_conv_reg_full_wu": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True,
+                                     "lr": 3e-4, "warmup": 1}}
+TF = {"dim": 64, "heads": 4, "layers": 2}
 SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
@@ -414,13 +424,46 @@ class ConvLSTM(torch.nn.Module):
         return self.lstm.head(torch.cat([hn[-1], pooled], dim=-1)).squeeze(-1)
 
 
+class ConvTransformer(torch.nn.Module):
+    """Conv front of ConvLSTM, then a transformer encoder over the conv steps and attention pooling (TF)."""
+
+    def __init__(self, n_dyn: int, n_static: int, dropout: float):
+        super().__init__()
+        c, k, st = CONV["channels"], CONV["kernel"], CONV["stride"]
+        d, hd = TF["dim"], HP["head"]
+        self.conv = torch.nn.Sequential(torch.nn.Conv1d(n_dyn, c, k, stride=st, padding=k // 2),
+                                        torch.nn.BatchNorm1d(c), torch.nn.ReLU(), torch.nn.Dropout(dropout))
+        steps = (cb.N_DAYS + 2 * (k // 2) - k) // st + 1
+        self.proj = torch.nn.Linear(c + n_static, d)
+        self.pos = torch.nn.Parameter(torch.zeros(1, steps, d))
+        torch.nn.init.normal_(self.pos, std=0.02)
+        layer = torch.nn.TransformerEncoderLayer(d, TF["heads"], 2 * d, dropout, batch_first=True, norm_first=True)
+        self.encoder = torch.nn.TransformerEncoder(layer, TF["layers"], enable_nested_tensor=False)
+        self.norm = torch.nn.LayerNorm(d)
+        self.attn = torch.nn.Sequential(torch.nn.Linear(d, d), torch.nn.Tanh(), torch.nn.Linear(d, 1, bias=False))
+        self.head = torch.nn.Sequential(torch.nn.Linear(d, hd), torch.nn.BatchNorm1d(hd), torch.nn.ReLU(),
+                                        torch.nn.Dropout(dropout), torch.nn.Linear(hd, 1))
+        self.last_attn = None
+
+    def forward(self, xd: torch.Tensor, xs: torch.Tensor) -> torch.Tensor:
+        z = self.conv(xd.transpose(1, 2)).transpose(1, 2)
+        z = torch.cat([z, xs[:, None, :].expand(-1, z.shape[1], -1)], dim=-1)
+        o = self.norm(self.encoder(self.proj(z) + self.pos))                 # (batch, steps, dim)
+        a = torch.softmax(self.attn(o).squeeze(-1).float(), dim=1)
+        self.last_attn = a.detach()
+        pooled = (a.unsqueeze(-1).to(o.dtype) * o).sum(1)
+        return self.head(pooled).squeeze(-1)
+
+
 def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame, zva: np.ndarray,
                 pred_rows: list[pd.DataFrame], seed: int, opts: dict) -> list[np.ndarray]:
     dev = B.dev
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     dropout = opts.get("dropout", REG["dropout"] if opts["reg"] else HP["dropout"])
-    if opts["conv"]:
+    if opts.get("tf"):
+        model = ConvTransformer(B.n_dyn, B.S.shape[1], dropout).to(dev)
+    elif opts["conv"]:
         model = ConvLSTM(B.n_dyn, B.S.shape[1], dropout, opts.get("channels"), opts.get("hidden"),
                          opts.get("head"), attn=opts.get("attn", False), heads=opts.get("attn_heads", 1),
                          stride=opts.get("stride")).to(dev)
@@ -429,6 +472,9 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
                        dropout=dropout).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=opts.get("lr", HP["lr"]),
                             weight_decay=opts.get("wd", REG["wd"] if opts["reg"] else HP["wd"]))
+    # optional linear warm-up of the learning rate over the first opts["warmup"] epochs (counted in batches)
+    n_warm = int(opts.get("warmup", 0) * np.ceil(len(tr) / HP["batch"]))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: min(1.0, (i + 1) / n_warm)) if n_warm else None
     scaler = torch.amp.GradScaler()
     ts, tt = (torch.from_numpy(tr[c].to_numpy()).to(dev) for c in ("series", "start"))
     tz = torch.from_numpy(ztr.astype(np.float32)).to(dev)
@@ -478,6 +524,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
+            if sched is not None:
+                sched.step()
             tl.append(float(loss))
         e2 = (predict(va) - zva) ** 2
         ug = np.unique(vg)
@@ -543,7 +591,7 @@ def run(args, work: Path) -> None:
             print(f"  resuming {dst.name}: folds {sorted(done)} done", flush=True)
         # attention profiles (attention runs): <work_dir>/cybench/attention/<run>.parquet, rebuilt unless resuming
         af = work / "cybench" / "attention" / f"{dst.stem}{'__folds' if args.folds else ''}.parquet"
-        if opts.get("attn"):
+        if opts.get("attn") or opts.get("tf"):
             af.parent.mkdir(exist_ok=True)
             if not done:
                 af.unlink(missing_ok=True)
