@@ -73,6 +73,12 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope trend with unit slopes partially pooled to the group slope (empirical Bayes:
                         b_u = b_g + tau2 / (tau2 + s2 / Sxx_u) (b_u,raw - b_g)); new units / units with < 3 years
                         keep the group slope. Changes trend, target and test trend; does not carry over to new fields
+    Last training-setting batch on the reference lstm_conv_reg_full_attn_uslope (user 2026-11-16), one change each:
+    lstm_conv_reg_full_attn_uslope_usd    target scaled per unit: residual SD of the unit pooled to the group SD,
+                        sqrt((sum r^2 + USD_PRIOR sd_g^2) / (n_u - 1 + USD_PRIOR)) (new units: group SD)
+    lstm_conv_reg_full_attn_uslope_lr5    learning rate 5e-4 (1e-3)
+    lstm_conv_reg_full_attn_uslope_do3    dropout 0.3, weight decay 1e-4 (0.4, 1e-3)
+    lstm_conv_reg_full_attn_uslope_noaug  no augmentation (window shift, input noise, NDVI scale / offset)
     lstm_conv_reg_full_clean_cs  + crop-share loss weight min(1, max(SHARE_FLOOR, share / SHARE_FULL)) per
                         region-year (share = WorldCereal crop area / unit area, docs/cybench_crop_share.md),
                         normalised to mean 1 within each group (no group gets heavier; user 2026-11-14: no extra
@@ -149,12 +155,21 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_full_attn_huber": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
                                                "huber": True},
              "lstm_conv_reg_full_attn_uslope": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
-                                                "unit_slope": True}}
+                                                "unit_slope": True},
+             "lstm_conv_reg_full_attn_uslope_usd": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
+                                                    "unit_sd": True},
+             "lstm_conv_reg_full_attn_uslope_lr5": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
+                                                    "lr": 5e-4},
+             "lstm_conv_reg_full_attn_uslope_do3": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
+                                                    "dropout": 0.3, "wd": 1e-4},
+             "lstm_conv_reg_full_attn_uslope_noaug": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
+                                                      "aug": False}}
 SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
 ENV = {"window": 9, "order": 2, "iter": 3, "final": 5}   # NDVI upper envelope (Savitzky-Golay, in observations)
 HUBER = 1.5
+USD_PRIOR = 5   # *_usd: prior degrees of freedom of the group SD when a unit's own residual SD is pooled to it
 REG = {"dropout": 0.4, "wd": 1e-3, "noise": 0.1, "shift": 10, "ndvi_scale": 0.25, "ndvi_offset": 0.1}
 
 
@@ -404,7 +419,7 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     dev = B.dev
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    dropout = REG["dropout"] if opts["reg"] else HP["dropout"]
+    dropout = opts.get("dropout", REG["dropout"] if opts["reg"] else HP["dropout"])
     if opts["conv"]:
         model = ConvLSTM(B.n_dyn, B.S.shape[1], dropout, opts.get("channels"), opts.get("hidden"),
                          opts.get("head"), attn=opts.get("attn", False), heads=opts.get("attn_heads", 1),
@@ -412,7 +427,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     else:
         model = LSTMv2(B.n_in, hidden_size=HP["hidden"], num_layers=HP["layers"], head_size=HP["head"],
                        dropout=dropout).to(dev)
-    opt = torch.optim.AdamW(model.parameters(), lr=HP["lr"], weight_decay=REG["wd"] if opts["reg"] else HP["wd"])
+    opt = torch.optim.AdamW(model.parameters(), lr=opts.get("lr", HP["lr"]),
+                            weight_decay=opts.get("wd", REG["wd"] if opts["reg"] else HP["wd"]))
     scaler = torch.amp.GradScaler()
     ts, tt = (torch.from_numpy(tr[c].to_numpy()).to(dev) for c in ("series", "start"))
     tz = torch.from_numpy(ztr.astype(np.float32)).to(dev)
@@ -450,7 +466,7 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
             i = order[a:a + HP["batch"]]
             if len(i) < 2:   # batch norm needs >= 2 samples; the order is reshuffled every epoch
                 continue
-            xd, xs = B(ts[i], tt[i], aug=opts["reg"])
+            xd, xs = B(ts[i], tt[i], aug=opts["reg"] and opts.get("aug", True))
             with torch.autocast("cuda", dtype=torch.float16):
                 err = model(xd, xs).float() - tz[i]
                 if opts.get("huber"):   # 2 x huber: squared error below HUBER, linear above
@@ -543,7 +559,13 @@ def run(args, work: Path) -> None:
             resid = tr["yield"].to_numpy() - tr_trend
             sd = pd.Series(resid).groupby(tr["group"].to_numpy()).std()
             sd = sd.where(sd > 0).fillna(sd.median())      # groups with a single training value
-            ztr = resid / tr["group"].map(sd).to_numpy()
+            scale = lambda d: d["group"].map(sd).to_numpy()          # target scale per row: the group SD
+            if opts.get("unit_sd"):   # unit residual SD pooled to the group SD with USD_PRIOR degrees of freedom
+                u = pd.DataFrame({"series": tr["series"].to_numpy(), "r2": resid ** 2,
+                                  "g2": tr["group"].map(sd).to_numpy() ** 2}).groupby("series")
+                usd = np.sqrt((u["r2"].sum() + USD_PRIOR * u["g2"].first()) / (u.size() - 1 + USD_PRIOR))
+                scale = lambda d: d["series"].map(usd).fillna(d["group"].map(sd)).to_numpy()
+            ztr = resid / scale(tr)
             preds = {}
             for role, d in parts.items():
                 preds[role] = np.zeros(len(d))
@@ -557,7 +579,7 @@ def run(args, work: Path) -> None:
                                                                 F[d.index[md]])
             elif method in LSTM_RUNS:
                 va = rows[rows["year"].isin(Vs) & rows["group"].isin(seen)]   # early stopping on all val years
-                zva = (va["yield"].to_numpy() - tfun(tr, va)) / va["group"].map(sd).to_numpy()
+                zva = (va["yield"].to_numpy() - tfun(tr, va)) / scale(va)
                 trn, ztrn = tr, ztr
                 if opts.get("clean"):   # flagged labels neither train nor stop the network (trend / test unchanged)
                     if rows["jump"].isna().all():
@@ -583,7 +605,7 @@ def run(args, work: Path) -> None:
                     att.to_parquet(af, index=False)
             for role, d in parts.items():
                 tv = tfun(tr, d)
-                pr = tv + preds[role] * d["group"].map(sd).to_numpy()
+                pr = tv + preds[role] * scale(d)
                 res.append(d[["series", "crop", "country", "adm_id", "year"]].assign(
                     role=role, fold=T, obs=d["yield"].to_numpy(), trend=tv, pred=pr))
             if not args.folds:
@@ -603,7 +625,8 @@ def run(args, work: Path) -> None:
 group_scores = cb.region_scores   # shared with the visualizer (viz/data.py)
 
 
-REF_RUN = "lstm_conv_reg_full_c_loc"   # reference for the paired differences
+REF_RUN = "lstm_conv_reg_full_attn_uslope_c_loc"   # reference for the paired differences (user 2026-11-16; before:
+                                                   # lstm_conv_reg_full_c_loc)
 
 
 def _paired(a: pd.Series, b: pd.Series) -> str:
