@@ -79,6 +79,9 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope_lr5    learning rate 5e-4 (1e-3)
     lstm_conv_reg_full_attn_uslope_do3    dropout 0.3, weight decay 1e-4 (0.4, 1e-3)
     lstm_conv_reg_full_attn_uslope_noaug  no augmentation (window shift, input noise, NDVI scale / offset)
+    lstm_conv_reg_full_attn_uslope_nogw   no group weights (user 2026-11-23: "everything in as is"): every
+                        region-year weighs the same in the loss, so the big groups (BR maize, US) dominate; the val
+                        loss is the plain mean over the val region-years alike. Labels cleaned and shifted as before
     tf_conv_reg_full    as lstm_conv_reg_full_attn, but a transformer encoder replaces the LSTM (full temporal
                         attention between the 102 conv steps): static inputs joined to every step, linear projection
                         to TF["dim"], learned position embedding per step, TF["layers"] pre-norm encoder layers
@@ -170,6 +173,8 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
                                                     "dropout": 0.3, "wd": 1e-4},
              "lstm_conv_reg_full_attn_uslope_noaug": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                       "aug": False},
+             "lstm_conv_reg_full_attn_uslope_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
+                                                     "group_weight": False},
              "tf_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True},
              "tf_conv_reg_full_wu": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True,
                                      "lr": 3e-4, "warmup": 1}}
@@ -482,7 +487,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     full = opts.get("full", False)
     p = 1.0 / np.bincount(gcode)[gcode]
     p /= p.sum()
-    w = 1.0 / np.sqrt(np.bincount(gcode)[gcode])          # full passes: loss weight per region-year
+    gweight = opts.get("group_weight", True)
+    w = 1.0 / np.sqrt(np.bincount(gcode)[gcode]) if gweight else np.ones(len(tr))   # full passes: loss weight per region-year
     if "lw" in tr:                                          # extra weight (crop share)
         w = w * tr["lw"].to_numpy()
     tw = torch.from_numpy((w / w.mean()).astype(np.float32)).to(dev)
@@ -529,7 +535,7 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
             tl.append(float(loss))
         e2 = (predict(va) - zva) ** 2
         ug = np.unique(vg)
-        gw = np.sqrt([(vg == g).sum() for g in ug]) if full else np.ones(len(ug))
+        gw = np.array([(vg == g).sum() for g in ug], float) ** (0.5 if gweight else 1.0) if full else np.ones(len(ug))
         vloss = float(np.average([e2[vg == g].mean() for g in ug], weights=gw))
         if VERBOSE:
             v0 = float(np.mean([(zva[vg == g] ** 2).mean() for g in np.unique(vg)]))
