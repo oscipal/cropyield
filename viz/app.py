@@ -32,7 +32,7 @@ st.markdown("""
 | **Splits** | Map of a split's train/val/test fields and their counts |
 | **Results** | Pick a model, step through every setup tried for it, the score over the setups (click a point to open a setup and what changed), a table per region / method / country / crop with filters |
 | **Configure run** | Start from an existing model, choose inputs, time axis, training pixels, model size and splits; check on a few pixels and save a config to `configs/custom/` |
-| **CY-Bench** | Regional maize / wheat statistics for pretraining: coverage map and heatmap, our fields in their CY-Bench unit (yield series, MODIS vs S2 NDVI, weather), region vs field year anomalies, inputs vs ours, how and why CY-Bench years are shifted, checks of all countries, region models trained on the whole world |
+| **CY-Bench** | Regional maize / wheat statistics for pretraining: coverage map and heatmap, our fields in their CY-Bench unit (yield series, MODIS vs S2 NDVI, weather), region vs field year anomalies, inputs vs ours, how and why CY-Bench years are shifted, checks of all countries, data audit of the world data |
 """)
 
 # ---------------------------------------------------------------- results
