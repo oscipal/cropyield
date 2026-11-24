@@ -97,6 +97,8 @@ scripts/
     10_odd_years.py           odd national years per group and whether the season (NDVI + weather, leave-year-out fit) explains them -> docs/cybench_odd_years.md
     11_faostat.py             CY-Bench national yields vs FAOSTAT (lags, coverage, level, odd years; downloaded QCL bulk file) -> docs/cybench_faostat.md
     12_model_odd_years.py     region model (test predictions) on anomalies and on the odd years -> docs/cybench_model_odd_years.md
+    13_ndvi250.py             250 m MODIS NDVI per region via Earth Engine, static vs per-year crop mask (test DE / US maize) -> docs/cybench_ndvi250_test.md
+    14_ndvi250_world.py       the same for every CY-Bench country (both crops, masks at 60 m, resumable) -> docs/cybench_ndvi250_world.md
 src/
   config.py               loads configs/paths.yaml
   loader.py               load(): pick features and time grid, get arrays; fit_scaler, YieldDataset (torch)
@@ -155,6 +157,8 @@ docs/
   cybench_odd_years.md            CY-Bench odd national years and the season check (10_odd_years.py)
   cybench_faostat.md              CY-Bench vs FAOSTAT: year shifts, coverage, level, odd years (11_faostat.py)
   cybench_model_odd_years.md      region model on anomalies and odd years (12_model_odd_years.py)
+  cybench_ndvi250_test.md         250 m NDVI with a crop mask per year vs CY-Bench's 5 km NDVI (13_ndvi250.py)
+  cybench_ndvi250_world.md        the same per crop x country for the world run (14_ndvi250_world.py; CN pending)
   patchiness_wv_base.md           error vs patchiness of the yield map (holes, edges) for wv_base (scripts/LSTM/21_patchiness.py)
   loyo_eval.md            val scores vs a peak-NDVI baseline, on new fields only, with paired bootstrap CIs
   features.md             every loader feature: unit, source, known issues, coverage per country
@@ -290,6 +294,8 @@ python -I scripts/cybench/09_year_shifts.py                  # year shifts + sta
 python -I scripts/cybench/10_odd_years.py                    # odd years + season check -> docs/cybench_odd_years.md (~10 min first run, caches indicators)
 python -I scripts/cybench/11_faostat.py                      # vs FAOSTAT (needs <work_dir>/faostat/raw/ QCL bulk csv; run after 09 and 10) -> docs/cybench_faostat.md
 python -I scripts/cybench/12_model_odd_years.py              # region model on anomalies / odd years -> docs/cybench_model_odd_years.md
+python -I scripts/cybench/13_ndvi250.py                       # 250 m NDVI via Earth Engine (project aicoding-491811) -> docs/cybench_ndvi250_test.md
+python -I scripts/cybench/14_ndvi250_world.py                 # world run of the 250 m NDVI (needs the Contributor tier) -> docs/cybench_ndvi250_world.md
 python scripts/LSTM/10_summary.py                                    # -> docs/results_summary.md
 ```
 
