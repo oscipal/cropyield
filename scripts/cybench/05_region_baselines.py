@@ -65,8 +65,8 @@ LSTM runs (method names):
     Data-caveat runs, each one change on top of lstm_conv_reg_full_attn (user 2026-11-15):
     lstm_conv_reg_full_attn_share  + crop share of the unit as a static input, sqrt(share / 100) (WorldCereal crop
                         area / unit area; lets the model learn how far to trust the mixed NDVI; a field = 1)
-    lstm_conv_reg_full_attn_env    NDVI upper envelope against cloud dips (no QA mask in CY-Bench): per series over the
-                        observations, ENV["iter"] times y = max(y, Savitzky-Golay(y)), then one final SG pass, then
+    lstm_conv_reg_full_attn_env    NDVI upper envelope against cloud dips (CY-Bench's QA ranking skips the main
+                        cloud flag): per series over the observations, ENV["iter"] times y = max(y, Savitzky-Golay(y)), then one final SG pass, then
                         daily interpolation as before (cached in region_daily_world/ndvi_env.npy)
     lstm_conv_reg_full_attn_huber  Huber training loss (2 x huber, delta HUBER on the z-scored target: = squared error
                         below delta, linear above) against label noise; early stopping on the squared error as before
