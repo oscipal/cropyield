@@ -1,0 +1,92 @@
+
+<div class="wrap">
+
+<header style="display:grid;gap:14px">
+  <div class="eyebrow">CY-Bench v1.10 · Zenodo 17279151 · Stand 18.11.2026</div>
+  <h1>CY-Bench Atlas</h1>
+  <p class="lede">Alle 67 Kultur-×-Land-Gruppen von CY-Bench auf einen Blick: wie viele Regionen und Jahre es gibt, wie hoch und wie stabil die Erträge sind, ob das Erntejahr stimmt und wo die Daten Fehler haben. Mais und Weizen, Erntejahre 2002–2023, nur Jahre mit Satelliten- und Wetterdaten.</p>
+  <div class="facts" id="facts"></div>
+</header>
+
+<nav class="toc" aria-label="Kapitel"><a href="#abdeckung">Abdeckung</a><a href="#ertrag">Ertragsdaten</a><a href="#erntejahr">Erntejahr</a><a href="#auffaellig">Auffällige Jahre</a><a href="#gruppen">Alle Gruppen</a><a href="#spalten">Spalten erklärt</a></nav>
+
+<section id="abdeckung">
+  <h2>Abdeckung</h2>
+  <p>Wo es CY-Bench-Erträge gibt und wie dicht. Jede Fläche ist eine Region, also eine Gemeinde in Brasilien, ein Departamento in Argentinien, ein Landkreis (NUTS3) in Deutschland oder ein County in den USA. Punkte sind Regionen ohne Umriss in der Datei. Die Karte zeigt die Jahre 2002–2023 auf unserer Jahresachse; Mauszeiger über eine Region zeigt ihre Werte.</p>
+  <div class="mapbox">
+    <div class="controls">
+      <div><span class="ctl-label">Kultur</span><span class="seg" id="m-crop"><button aria-pressed="true" data-v="maize">Mais</button><button aria-pressed="false" data-v="wheat">Weizen</button></span></div>
+      <div><span class="ctl-label">Farbe</span><span class="seg" id="m-metric"><button aria-pressed="true" data-v="years">Jahre</button><button aria-pressed="false" data-v="yield">Ertrag</button><button aria-pressed="false" data-v="trend">Trend</button><button aria-pressed="false" data-v="share">Anbauanteil</button><button aria-pressed="false" data-v="issues">Probleme</button></span></div>
+      <div><span class="ctl-label">Ausschnitt</span><span class="seg" id="m-view"><button aria-pressed="true" data-v="welt">Welt</button><button aria-pressed="false" data-v="europa">Europa</button><button aria-pressed="false" data-v="suedamerika">Südamerika</button><button aria-pressed="false" data-v="nordamerika">USA</button><button aria-pressed="false" data-v="afrika">Afrika</button><button aria-pressed="false" data-v="asien">Asien, Australien</button></span></div>
+    </div>
+    <canvas id="map" role="img" aria-label="Karte der CY-Bench-Regionen"></canvas>
+    <div id="map-legend"></div>
+  </div>
+  <p class="small muted">Jahre: Anzahl Jahre 2002–2023 mit Ertrag nach der Bereinigung. Ertrag: Mittel dieser Jahre (Skala bis zum 98. Perzentil). Trend: lineare Änderung des Ertrags in % pro Jahr (Regionen mit ≥ 5 Jahren). Anbauanteil: WorldCereal-Anbaufläche der Kultur ÷ Fläche der Region; je kleiner, desto mehr mischt das 5-km-NDVI-Pixel andere Flächen bei. Probleme: das schwerste Problem der Region, in dieser Reihenfolge.</p>
+  <h3>Meldende Regionen pro Jahr</h3>
+  <p>Jede Zeile eine Kultur-×-Land-Gruppe, jede Zelle ein Jahr; je dunkler, desto mehr Regionen melden (relativ zum besten Jahr der Gruppe). Das Band markiert die Jahre mit Eingangsdaten, nur diese werden verwendet. Rechts die Zahl der nutzbaren Jahre.</p>
+  <div class="ledger" id="heat"></div>
+  <p class="small muted">Die Hälfte aller Statistiken liegt vor 2002 und ist mangels MODIS-Daten unbrauchbar. Lücken und Brüche innerhalb des Bandes: Deutschland endet 2021, Deutschland Mais ab 2017 mit weniger Landkreisen, Brasilien Weizen endet 2022, Burkina Faso Mais ab 2016 mit nur einer Region, Indien endet 2017.</p>
+</section>
+
+<section id="ertrag">
+  <h2>Ertragsdaten</h2>
+  <p>Wie hoch die Erträge sind, wie stark sie streuen und welche Fehler in den Zahlen stecken. Alle Werte nach der Bereinigung, 2002–2023, auf unserer Jahresachse.</p>
+  <h3>Ertrag pro Region und Jahr</h3>
+  <p>Jede Zeile ist ein Land, sortiert nach dem Median. Der Balken zeigt, wo die mittlere Hälfte aller Region-Jahre liegt, die Linie umfasst 90 %. Lange Linien heißen: Die Regionen eines Landes unterscheiden sich stark, oder es gibt Jahre mit Ausfällen.</p>
+  <div class="dists"><div><h4 class="ptitle">Mais</h4><div id="dist-maize"></div></div><div><h4 class="ptitle">Weizen</h4><div id="dist-wheat"></div></div></div>
+  <div id="dist-legend"></div>
+  <h3>Trend und Schwankung</h3>
+  <p>Wie schnell der Ertrag im Mittel steigt und wie stark er von Jahr zu Jahr um diesen Trend schwankt. Je weiter oben, desto mehr hängt der Ertrag von der Saison ab und desto mehr kann ein Modell aus Wetter und NDVI lernen; das gilt aber nur, wenn die Schwankung echt ist und nicht aus Datenfehlern stammt.</p>
+  <div class="ledger scatterbox" id="scatter"></div>
+  <h3>Fehlergalerie</h3>
+  <p>Für jeden Fehlertyp echte Reihen aus CY-Bench, mit allen Jahren der Datei; das Band markiert die verwendeten Jahre. Mauszeiger über einen Punkt zeigt den Wert.</p>
+  <div id="gallery-legend"></div>
+  <div class="gallery" id="gallery"></div>
+</section>
+
+<section id="erntejahr">
+  <h2>Stimmt das Erntejahr?</h2>
+  <p>Jede Gruppe wurde auf zwei unabhängigen Wegen getestet. <b>FAOSTAT</b>: Der CY-Bench-Landesertrag wird Jahr für Jahr mit der FAO-Statistik verglichen, die nach Erntejahr geführt ist. Oft ist es dieselbe nationale Zahl, dann zeigt die exakte Übereinstimmung den Versatz direkt. <b>Satellit und Wetter</b>: Passt die Ertragsabweichung eines CY-Bench-Jahres besser zur Saison desselben Jahres, des Vorjahres oder des Folgejahres? Belege sind NDVI-Peak und NDVI-Mittel sowie Regen, Wasserbilanz, Tageshöchsttemperatur und Hitzetage über 30 °C, pro Region und Saison. Das Ergebnis folgt FAOSTAT, wo es eindeutig ist (58 von 63 Gruppen), sonst Satellit und Wetter.</p>
+  <div class="dist" id="dist"></div>
+  <p class="small muted">Verschoben: FAOSTAT zeigt eindeutig einen anderen Versatz als 0. Richtig: FAOSTAT zeigt eindeutig Versatz 0, oder (ohne eindeutiges FAOSTAT) Satellit und Wetter zeigen ihn signifikant. Wahrscheinlich richtig: ohne eindeutiges FAOSTAT ist Versatz 0 am besten, aber nicht signifikant. Unklar: Ein anderer Versatz ist etwas besser, aber nicht signifikant.</p>
+  <div class="cards" id="cards"></div>
+</section>
+
+<section id="auffaellig">
+  <h2>Auffällige Jahre</h2>
+  <p>Jahre, in denen der Landesertrag weit vom Trend abweicht: mindestens 2,5 robuste Standardabweichungen und mindestens 8 %. Jedes wird doppelt geprüft. Zeigen NDVI und Wetter derselben Saison einen schlechten oder guten Saisonverlauf? Dafür wird ein Modell auf allen anderen Jahren trainiert, damit ein Jahr sich nicht selbst erklärt. Und zeigt FAOSTAT denselben Einbruch? Gezählt werden dabei nur offizielle FAOSTAT-Werte, keine geschätzten. Echt ist ein Jahr, wenn FAOSTAT dieselbe Zahl oder denselben Einbruch hat, oder wenn ohne offizielle FAOSTAT-Zahl die Saison es erklärt.</p>
+  <div id="odd"></div>
+  <p class="small muted">„Nicht erklärt“ allein heißt nicht Datenfehler. Belgien Weizen 2016 war eine echte Missernte durch Nässe und Krankheiten, die die Indikatoren als gute Saison lesen; FAOSTAT zeigt denselben Einbruch. Burkina Faso 2017–2019: Nur eine Region meldet, der Landeswert ist nicht repräsentativ.</p>
+</section>
+
+<section id="gruppen">
+  <h2>Alle Gruppen</h2>
+  <p>Kennzahlen auf unserer Jahresachse, also nach den bisher angewandten Shifts, 2002–2023. Die Spalten rechts zeigen, wie viel jeder Datenfehler betrifft; je dunkler, desto mehr. Ein Klick auf eine Zeile öffnet die Ertragsreihe, die Belege zum Erntejahr und die Jahresspalten der Datei.</p>
+  <div class="controls">
+    <div><span class="ctl-label">Kultur</span><span class="seg" id="f-crop"><button aria-pressed="true" data-v="all">Alle</button><button aria-pressed="false" data-v="maize">Mais</button><button aria-pressed="false" data-v="wheat">Weizen</button></span></div>
+    <div><span class="ctl-label">Region</span><span class="seg" id="f-region"><button aria-pressed="true" data-v="all">Alle</button><button aria-pressed="false" data-v="Europa">Europa</button><button aria-pressed="false" data-v="Südamerika">Südamerika</button><button aria-pressed="false" data-v="USA">USA</button><button aria-pressed="false" data-v="Übrige">Übrige</button></span></div>
+    <div><span class="ctl-label">Zeigen</span><span class="seg" id="f-status"><button aria-pressed="true" data-v="all">Alle</button><button aria-pressed="false" data-v="flag">Auffällig</button></span></div>
+  </div>
+  <div class="ledger"><table id="tbl"><thead></thead><tbody></tbody></table></div>
+  <p class="small muted" id="count"></p>
+</section>
+
+<section id="spalten">
+  <h2>Was die Spalten bedeuten</h2>
+  <div class="notes">
+    <p><b>Ertrag</b>: produktionsgewichteter Landesertrag in t/ha, gemittelt über die Jahre. Wo Produktion oder Fläche fehlen, ist es das Mittel der Regionen. <b>Trend</b> und <b>Schwankung</b> (Standardabweichung um den Trend, in % des Mittels) kommen aus einem abdeckungsbereinigten Index: jede Region relativ zu ihrem eigenen Mittel, pro Jahr gemittelt. Das ist nötig, weil in manchen Jahren nur ein Teil der Regionen meldet. <b>Schlechtestes Jahr</b>: größter Einbruch gegenüber dem Trend.</p>
+    <p><b>0.1-Raster</b>: Anteil der Werte, die auf 0.1 t/ha gerundet sind. <b>Wiederholt</b>: gleicher Wert wie im Vorjahr derselben Region, wahrscheinlich fortgeschrieben statt neu erhoben. <b>Kopiert</b>: Regionen mit denselben Werten wie eine andere Region, wohl ein übergeordneter Wert. <b>Sprung</b>: Regionen, deren Niveau plötzlich um das 1,5-Fache oder mehr springt (Grenz- oder Methodenwechsel). <b>&lt; 5 Jahre</b>: Regionen mit zu kurzer Reihe für einen Trend. <b>Maske leer</b>: Regionen, deren WorldCereal-Anbaufläche auf 0 km² gerundet ist; ihr NDVI kommt aus wenigen Zellen. Diese Spalten zeigen den Anteil der Region-Jahre im Modell.</p>
+    <p><b>Anteil an FAOSTAT-Produktion</b>: Summe der Produktion aller CY-Bench-Regionen ÷ FAOSTAT-Landesproduktion, Median über die Jahre; unter 100 % fehlen Regionen. <b>Ertrag vs FAOSTAT</b>: CY-Bench-Landesertrag ÷ FAOSTAT − 1, Median über die Jahre. Italien Weizen +40 % bei 39 % Anteil: CY-Bench enthält vermutlich nur Weichweizen, der Hartweizen des Südens fehlt. <b>Auffällige Jahre</b>: Anzahl, in Klammern davon wahrscheinliche Datenfehler.</p>
+    <p><b>Entfernt</b>: Werte über 20 t/ha (Mais) bzw. 15 t/ha (Weizen) oder über dem 3-Fachen des Medians der Region. <b>Nullen</b>: Zeilen mit Ertrag 0, meist fehlende Werte. Beide als Anzahl über alle Jahre der Datei.</p>
+    <p><b>R²</b> in den Belegen: Anteil der Ertragsabweichung, den die Indikatoren der jeweiligen Saison erklären. Bei jedem Versatz werden dieselben Region-Jahre und gleich viele Indikatoren verwendet, daher lassen sich die Versätze direkt vergleichen. Die absoluten Werte sind in kleinen Gruppen überhöht. Versatz −1 heißt: Die Saison des Vorjahres passt, CY-Bench führt den Ertrag also ein Jahr zu spät (Shift +1).</p>
+  </div>
+</section>
+
+<footer class="foot">
+  <span>Quellen im Repository cropyield: <code>scripts/cybench/09_year_shifts.py</code> → <code>docs/cybench_year_shifts.md</code>, <code>10_odd_years.py</code> → <code>docs/cybench_odd_years.md</code>, <code>11_faostat.py</code> → <code>docs/cybench_faostat.md</code>, Datenaudit <code>docs/cybench_data_audit.md</code>, Weltchecks <code>docs/cybench_world_checks.md</code>. CY-Bench-Code: github.com/WUR-AI/AgML-CY-Bench, Ordner <code>data_preparation</code> (gelesen am 18.11.2026). FAOSTAT: Produktion von Kulturen (QCL), Mais und Weizen, Stand 23.12.2025.</span>
+  <span>„In Verwendung“ ist der Shift, mit dem das Regionsmodell bisher trainiert wurde. Die neuen Ergebnisse sind noch nicht ins Training übernommen.</span>
+</footer>
+
+</div>
+<div class="tip" id="tip" hidden></div>

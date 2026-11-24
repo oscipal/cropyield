@@ -99,6 +99,7 @@ scripts/
     12_model_odd_years.py     region model (test predictions) on anomalies and on the odd years -> docs/cybench_model_odd_years.md
     13_ndvi250.py             250 m MODIS NDVI per region via Earth Engine, static vs per-year crop mask (test DE / US maize) -> docs/cybench_ndvi250_test.md
     14_ndvi250_world.py       the same for every CY-Bench country (both crops, masks at 60 m, resumable) -> docs/cybench_ndvi250_world.md
+    atlas/                    parts of the German "CY-Bench Atlas" page for the supervisors (exports, HTML / JS; see atlas/README.md)
 src/
   config.py               loads configs/paths.yaml
   loader.py               load(): pick features and time grid, get arrays; fit_scaler, YieldDataset (torch)
