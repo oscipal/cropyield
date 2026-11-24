@@ -79,6 +79,15 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope_lr5    learning rate 5e-4 (1e-3)
     lstm_conv_reg_full_attn_uslope_do3    dropout 0.3, weight decay 1e-4 (0.4, 1e-3)
     lstm_conv_reg_full_attn_uslope_noaug  no augmentation (window shift, input noise, NDVI scale / offset)
+    lstm_conv_reg_full_attn_uslope_ndvi250  NDVI and its observed flag from our 250 m MODIS NDVI (scripts/cybench/
+                        14_ndvi250_world.py: Terra + Aqua 16-day composites, crop mask per year, composites with < 50 %
+                        valid mask weight dropped, dated at the composite middle) instead of CY-Bench's 5 km NDVI, then
+                        the same daily interpolation; series without enough 250 m composites (all of CN, which timed
+                        out, and units without data) keep CY-Bench's NDVI (user 2026-11-24, variant 1; cached in
+                        region_daily_world/ndvi250_<mask>.npz, source per series in ndvi250_<mask>_source.parquet)
+    lstm_conv_reg_full_attn_uslope_ndvi250s  the same with the static crop mask (WorldCereal 2021) in every year: the
+                        per-year mask switches to EUCROPMAP only in 2018 / 2022 in the EU, which shifts the NDVI in
+                        exactly those years (maize CZ +0.07 in Jun-Aug of the 2018 drought; user 2026-11-24)
     lstm_conv_reg_full_attn_uslope_nogw   no group weights (user 2026-11-23: "everything in as is"): every
                         region-year weighs the same in the loss, so the big groups (BR maize, US) dominate; the val
                         loss is the plain mean over the val region-years alike. Labels cleaned and shifted as before
@@ -173,6 +182,10 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
                                                     "dropout": 0.3, "wd": 1e-4},
              "lstm_conv_reg_full_attn_uslope_noaug": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                       "aug": False},
+             "lstm_conv_reg_full_attn_uslope_ndvi250": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                                        "unit_slope": True, "ndvi250": "yearly"},
+             "lstm_conv_reg_full_attn_uslope_ndvi250s": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
+                                                         "unit_slope": True, "ndvi250": "static"},
              "lstm_conv_reg_full_attn_uslope_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                      "group_weight": False},
              "tf_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True},
@@ -184,6 +197,8 @@ MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test yea
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
 ENV = {"window": 9, "order": 2, "iter": 3, "final": 5}   # NDVI upper envelope (Savitzky-Golay, in observations)
 HUBER = 1.5
+NDVI250 = {"min_valid": 0.5, "mid": 8, "min_share": 0.3}   # *_ndvi250*: least valid mask weight of a composite,
+#   days from composite start to its middle, least share of the 2001-2023 composites a series needs (else CY-Bench)
 USD_PRIOR = 5   # *_usd: prior degrees of freedom of the group SD when a unit's own residual SD is pooled to it
 REG = {"dropout": 0.4, "wd": 1e-3, "noise": 0.1, "shift": 10, "ndvi_scale": 0.25, "ndvi_offset": 0.1}
 
@@ -329,15 +344,55 @@ def ndvi_envelope(X, work: Path) -> np.ndarray:
     return out
 
 
+def ndvi250_daily(X, series: pd.DataFrame, work: Path, mask: str) -> tuple[np.ndarray, np.ndarray]:
+    """Daily NDVI and observed flag per series from the 250 m NDVI with crop mask `mask` (static / yearly; NDVI250),
+    (series, days) float16 each, cached next to the cube; series without enough 250 m composites keep the cube's
+    CY-Bench NDVI."""
+    d = work / "cybench" / "region_daily_world"
+    f = d / f"ndvi250_{mask}.npz"
+    if f.exists():
+        z = np.load(f)
+        return z["ndvi"], z["obs"]
+    print(f"building {f.name}", flush=True)
+    iv, io = cb.FEATURES.index("ndvi"), cb.FEATURES.index("ndvi_obs")
+    nd, ob = np.empty(X.shape[:2], np.float16), np.empty(X.shape[:2], np.float16)
+    root, src = work / "cybench" / "ndvi250" / "world", []
+    for (crop, cc), g in series.groupby(["crop", "country"]):
+        p = root / f"{crop}_{cc}.parquet"
+        T = pd.read_parquet(p) if p.exists() else pd.DataFrame(columns=["adm_id", "date", "mask", "ndvi", "valid"])
+        n_comp = T["date"].nunique()
+        T = T[(T["mask"] == mask) & (T["valid"] >= NDVI250["min_valid"]) & T["ndvi"].notna()]
+        T = T.assign(day=(pd.to_datetime(T["date"]) - cb.ORIGIN).dt.days + NDVI250["mid"])
+        by = dict(tuple(T.groupby("adm_id")))
+        for s, a in zip(g["series"], g["adm_id"]):
+            u = by.get(a)
+            if u is not None and len(u) >= NDVI250["min_share"] * n_comp:
+                u = u.groupby("day")["ndvi"].mean()         # Terra and Aqua on the same day (none expected)
+                nd[s], ob[s] = cb.ndvi_daily(u.index.to_numpy(), u.to_numpy(np.float32), X.shape[1])
+                src.append((s, crop, cc, a, "250m", len(u)))
+            else:
+                nd[s], ob[s] = X[s, :, iv], X[s, :, io]
+                src.append((s, crop, cc, a, "cybench", 0 if u is None else len(u)))
+    np.savez(f, ndvi=nd, obs=ob)
+    S = pd.DataFrame(src, columns=["series", "crop", "country", "adm_id", "source", "composites"])
+    S.to_parquet(d / f"ndvi250_{mask}_source.parquet", index=False)
+    print(S.groupby("source").size().to_string(), flush=True)
+    return nd, ob
+
+
 class Batcher:
     """Region-year windows gathered on the GPU from the daily cube of one variant."""
 
     def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev,
-                 country: bool = True, share: np.ndarray | None = None, ndvi_env: np.ndarray | None = None):
+                 country: bool = True, share: np.ndarray | None = None, ndvi_env: np.ndarray | None = None,
+                 ndvi_obs: tuple[np.ndarray, np.ndarray] | None = None):
         fi = [cb.FEATURES.index(f) for f in feats]
         self.X = torch.from_numpy(np.ascontiguousarray(X[:, :, fi])).to(dev)          # float16
         if ndvi_env is not None:   # NDVI upper envelope in place of the raw NDVI (lstm_conv_reg_full_attn_env)
             self.X[:, :, feats.index("ndvi")] = torch.from_numpy(ndvi_env).to(dev)
+        if ndvi_obs is not None:   # another NDVI with its own observed flag (lstm_conv_reg_full_attn_uslope_ndvi250)
+            self.X[:, :, feats.index("ndvi")] = torch.from_numpy(ndvi_obs[0]).to(dev)
+            self.X[:, :, feats.index("ndvi_obs")] = torch.from_numpy(ndvi_obs[1]).to(dev)
         self.cum = [feats.index(c) for c in ((cum,) if isinstance(cum, str) else (cum or ()))]   # cumulated inputs
         self.ndvi = feats.index("ndvi") if "ndvi" in feats else None
         self.flag = feats.index("ndvi_obs") if "ndvi_obs" in feats else None
@@ -585,7 +640,9 @@ def run(args, work: Path) -> None:
         share = (rows.groupby("series")["share"].first().reindex(range(len(series)))
                  .fillna(rows["share"].median()).to_numpy() if opts.get("share_input") else None)
         env = ndvi_envelope(X, work) if opts.get("ndvi_env") else None
-        B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env)
+        n250 = ndvi250_daily(X, series, work, opts["ndvi250"]) if opts.get("ndvi250") else None
+        B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env,
+                     ndvi_obs=n250)
              if method in LSTM_RUNS else None)
         tfun = functools.partial(trend, unit_slope=opts.get("unit_slope", False))
         fl = [f for f in folds(rows, opts["val_years"]) if not args.folds or f[0] in args.folds]
