@@ -398,7 +398,7 @@ MODEL_FAMILIES = {
                                  "cv_1d_aug_strong_fz", "cv_1d_aug_smanom_fz", "cv_1d_aug_fl_fz",
                                  "cv_1d_aug_latlon_fz", "cv_1d_aug_nopatchy_fz", "cv_1d_aug_rep_fz",
                                  "cv_1d_aug_nobad_fz", "cv_1d_aug_rep_nobad_fz", "cv_1d_aug_prevsow_fz",
-                                 "cv_1d_aug_district_fz"],
+                                 "cv_1d_aug_district_fz", "cv_1d_aug_soilterr_fz"],
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
     "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cv_1d_aug_cyz_fz"],
@@ -490,6 +490,10 @@ VARIANT_NOTES = {
     "cv_1d_hp_lr1e4": "cv_1d_aug_fz with learning rate 1e-4 (one change; step 6 tuning).",
     "cyft_pre": "CY-Bench region model pretrained per fold (scripts/cybench/15_pretrain.py), all weights fine-tuned on "
                 "the fields at lr 3e-4 (scripts/cybench/17_finetune.py); 5 members, field_z stopping.",
+    "cv_1d_aug_soilterr_fz": "cv_1d_aug_fz + SoilGrids 0-30 cm (8 properties) and terrain (6 features) as static "
+                             "inputs; same seed (after the ceiling analysis, 2026-11-28). Test median group R² 0.29 vs 0.32, val 0.25 vs "
+                             "0.39 (2 / 9 and 1 / 9 groups better); DE wheat worse on both (test -0.25 vs 0.06, val "
+                             "-0.26 vs 0.11); DE rapeseed test 0.29 vs -0.24 but val equal (0.43). Not kept.",
     "cyft_head": "The pretrained region model frozen except the head's final linear layer, trained on the fields "
                  "(lr 1e-3; as Bueechi et al. 2025). Test median group R² -0.01 vs cyft_pre 0.08 and cv_1d_aug_fz "
                  "0.32; val 0.01 vs 0.35 / 0.39. Not kept.",
