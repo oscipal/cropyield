@@ -17,6 +17,8 @@ A feature list is a list of group specs, each `group` or `group:argument` (in YA
     coords                  coord_x / y / z as delivered (location; encoding undocumented; leaks the region under LORO)
     latlon                  lat / lon (deg) of the field-year's outline centroid (location; leaks the region under LORO)
     crop, country           one-hot (categories of the whole dataset, so train / val / test agree)
+    cyz                     CY-Bench region model's year score of the field-year (scripts/cybench/18_field_region_z.py),
+                            from the pretraining of the split's CV fold; CV splits <scope>/cv<year>/all only
 
 Dynamic features have one value per time step of the grid, static ones one per pixel.
 """
@@ -106,6 +108,14 @@ GROUP_DOCS = {
                "Added 2026-11-02 because `coords` does not map smoothly onto latitude / longitude (within Argentina "
                "a linear fit on coord_x/y/z explains 4 % of the latitude). Identifies the region and, under LOYO, "
                "physical fields that recur across years: score seen and new fields separately."),
+    "cyz": ("`<work_dir>/cybench/field_region_z.parquet` (scripts/cybench/18_field_region_z.py)",
+            "The CY-Bench region model's prediction of (yield − trend) / group SD from the field-year's own daily "
+            "inputs (S2 field-mean NDVI, ERA5-Land weather indices), mean of the 5 pretraining members of the "
+            "split's CV fold (pretrained without the CY-Bench labels of the fold's test and val year); the same for "
+            "all pixels of a field-year.",
+            "Defined per CV fold, so only for splits <scope>/cv<year>/all (other splits: an error; no split: "
+            "missing). Field-years without full ERA5-Land weather (1 Swiss field-year of 2025) are missing. "
+            "Weak or negative in Brazil (docs/cybench_field_region_z.md)."),
     "crop": ("`meta.parquet`", "One-hot crop over all crops in the dataset.",
              "Swiss winter_cereal is barley and triticale together (per the dataset README)."),
     "country": ("`meta.parquet`", "One-hot country over all countries in the dataset.",
@@ -125,7 +135,7 @@ TERRAIN_DOCS = {"elevation": "height above sea level", "rel_elevation": "height 
                 "curvature": "convex (crest, +) / concave (hollow, -), minus the Laplacian"}
 CATEGORICAL = ("crop", "country")
 DYNAMIC_GROUPS = ("s2", "indices", "observed", "lai", "weather", "era5land")
-STATIC_GROUPS = ("terrain", "soil", "coords", "latlon") + CATEGORICAL
+STATIC_GROUPS = ("terrain", "soil", "coords", "latlon", "cyz") + CATEGORICAL
 
 
 @dataclass
@@ -183,6 +193,8 @@ def resolve(features: list[str], static_names: list[str], categories: dict[str, 
             out.append(Group(g, list(COORDS), ["as delivered"] * 3, False, [static_names.index(c) for c in COORDS]))
         elif g == "latlon":
             out.append(Group(g, ["lat", "lon"], ["deg N", "deg E"], False))
+        elif g == "cyz":
+            out.append(Group(g, ["cyz"], ["z (region-model year score)"], False))
         elif g in CATEGORICAL:
             cats = categories[g]
             out.append(Group(g, [f"{g}={c}" for c in cats], ["one-hot"] * len(cats), False, cats))

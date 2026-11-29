@@ -49,6 +49,7 @@ printed before loading.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -265,7 +266,7 @@ def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid
     if not lo < hi:
         raise ValueError(f"season must be (first, last) with first < last, got {season}")
     m = np.arange(-(-lo // wd), -(-hi // wd))           # steps whose start day m * wd lies in [lo, hi)
-    plan = {"meta_all": meta_all, "work": work, "gdir": gdir, "groups": groups, "dyn_g": dyn_g,
+    plan = {"split": split, "meta_all": meta_all, "work": work, "gdir": gdir, "groups": groups, "dyn_g": dyn_g,
             "sta_g": [g for g in groups if not g.dynamic], "T_grid": T, "start": start, "wd": wd, "steps": m,
             "align": align}
 
@@ -343,6 +344,23 @@ def load(split: str | None = None, role: str | list[str] = "train", features: li
                 scaler is not None, align)
 
 
+def cyz(split: str | None, field: np.ndarray) -> np.ndarray:
+    """Region-model year score (feature `cyz`) of the split's CV fold per row's field-year; NaN without a split."""
+    if split is None:
+        return np.full(len(field), np.nan, np.float32)
+    m = re.fullmatch(r"\w+/cv(\d{4})/all", split)
+    if not m:
+        raise ValueError(f"feature cyz is defined per CV fold (<scope>/cv<year>/all), not for split {split!r}")
+    z = _cyz_table()
+    z = z[z["fold"] == m.group(1)].set_index("field")["cyz"]
+    return z.reindex(field).to_numpy(np.float32)
+
+
+@lru_cache(maxsize=1)
+def _cyz_table() -> pd.DataFrame:
+    return pd.read_parquet(load_paths()["work_dir"] / "cybench" / "field_region_z.parquet", columns=["field", "fold", "cyz"])
+
+
 def _static(plan: dict, rows: np.ndarray) -> np.ndarray:
     """(len(rows), F_static) float32 static features in physical units."""
     work, meta_all = plan["work"], plan["meta_all"]
@@ -366,6 +384,8 @@ def _static(plan: dict, rows: np.ndarray) -> np.ndarray:
             i = ll.index.get_indexer(meta_all["field"].to_numpy()[rows])
             assert (i >= 0).all(), "field-years without an outline in field_shapes.gpkg"
             static[:, j:j + k] = ll[["lat", "lon"]].to_numpy(np.float32)[i]
+        elif g.group == "cyz":
+            static[:, j:j + k] = cyz(plan["split"], meta_all["field"].to_numpy()[rows])[:, None]
         else:  # one-hot crop / country
             v = meta_all[g.group].astype(str).to_numpy()[rows]
             static[:, j:j + k] = (v[:, None] == np.array(g.arg)[None, :]).astype(np.float32)

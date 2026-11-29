@@ -400,7 +400,7 @@ MODEL_FAMILIES = {
                                  "cv_1d_aug_nobad_fz", "cv_1d_aug_rep_nobad_fz"],
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
-    "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch"],
+    "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cv_1d_aug_cyz_fz"],
 }
 
 
@@ -441,7 +441,8 @@ FAMILY_NOTES = {
                                  "attention, daily S2 field-mean NDVI + ERA5-Land weather indices, crop / country / "
                                  "location) on field level, one prediction per field-year; pretrained per CV fold on "
                                  "CY-Bench without the test and val years, then fine-tuned, vs the same network from "
-                                 "scratch (field-level model: no yield maps on the Predictions page).",
+                                 "scratch (field-level model: no yield maps on the Predictions page); and the pixel LSTM "
+                                 "cv_1d_aug_fz with the pretrained model's year score as an extra input.",
     "Field image": "Predicts the whole yield map of a field in one pass (temporal encoder per pixel, then a 2D U-Net "
                    "over the field). Screened on 4 splits; not better than the patch LSTM, so not pursued.",
 }
@@ -487,6 +488,10 @@ VARIANT_NOTES = {
                  "0.32; val 0.01 vs 0.35 / 0.39. Not kept.",
     "cyft_scratch": "The same field-level network and inputs from a random start, lr 1e-3 (the scratch baseline of "
                     "cyft_pre).",
+    "cv_1d_aug_cyz_fz": "cv_1d_aug_fz + one static input cyz: the pretrained CY-Bench region model's year score of the "
+                        "field-year from its own daily inputs (fold's pretraining, no fine-tuning; "
+                        "scripts/cybench/18_field_region_z.py); same seed. Result: within the seed noise of "
+                        "cv_1d_aug_fz on val and test (group R2 -0.02 / -0.03, cells +0.00); not kept.",
     "wv_base": "Base: convlstm_base on the new loader (S2 + indices + observed + crop / country, 30-day grid), 5 members.",
     "wv_base_aug": "wv_base with augmentation as convlstm_base (±1-step time shift, 10 % step dropout): what dropping it costs.",
     "wv_1d_aug": "wv_1d (pixel LSTM, no neighbourhood) with the augmentation of wv_base_aug.",
