@@ -736,8 +736,8 @@ def run(args, work: Path) -> None:
 group_scores = cb.region_scores   # shared with the visualizer (viz/data.py)
 
 
-REF_RUN = "lstm_conv_reg_full_attn_uslope_c_loc"   # reference for the paired differences (user 2026-11-16; before:
-                                                   # lstm_conv_reg_full_c_loc)
+REF_RUN = "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc"   # reference for the paired differences (user
+# 2026-11-25; before: lstm_conv_reg_full_attn_uslope_c_loc from 2026-11-16, lstm_conv_reg_full_c_loc)
 
 
 def _paired(a: pd.Series, b: pd.Series) -> str:
