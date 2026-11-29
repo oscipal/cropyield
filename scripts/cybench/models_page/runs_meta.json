@@ -1,0 +1,290 @@
+[
+ {
+  "fam": "Basislinien",
+  "run": "trend_none",
+  "label": "Nur Trend",
+  "what": "Achsenabschnitt pro Region, eine Steigung pro Gruppe. Kein Wetter, kein NDVI.",
+  "chip": "base",
+  "verdict": "Basislinie"
+ },
+ {
+  "fam": "Basislinien",
+  "run": "ridge_c_loc",
+  "label": "Ridge, Indizes",
+  "what": "Lineares Modell pro Gruppe auf 30-Tage-Mitteln von NDVI und Agrar-Indizes.",
+  "chip": "base",
+  "verdict": "Basislinie"
+ },
+ {
+  "fam": "Basislinien",
+  "run": "ridge_d_loc",
+  "label": "Ridge, Anomalien",
+  "what": "Wie oben, aber mit Anomalien zum Klima 2001–2017.",
+  "chip": "base",
+  "verdict": "Basislinie"
+ },
+ {
+  "fam": "LSTM-Basis (alte Referenz)",
+  "run": "lstm_conv_reg_full_c_loc",
+  "label": "LSTM-Basis",
+  "what": "Faltung + LSTM + Regularisierung, volle Epochen, Gruppengewichte; Indizes + Ort.",
+  "chip": "kept",
+  "verdict": "alte Referenz"
+ },
+ {
+  "fam": "LSTM-Basis (alte Referenz)",
+  "run": "lstm_conv_reg_full_c_loc_s1",
+  "label": "Seed-Wiederholung",
+  "what": "Gleicher Lauf mit anderen Seeds: Maß für das Rauschen.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "LSTM-Basis (alte Referenz)",
+  "run": "lstm_conv_reg_full_c_loc_6m",
+  "label": "LSTM-Basis, 6 Mitglieder",
+  "what": "Beide Seed-Sätze gemittelt.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "LSTM-Basis (alte Referenz)",
+  "run": "lstm_conv_reg_full_nogw_c_loc",
+  "label": "LSTM-Basis ohne Gruppengewichte",
+  "what": "Wie ein erster Versuch: die LSTM-Basis mit allem ungewichtet, jedes Region-Jahr zählt gleich. Gegen die LSTM-Basis Europa −0.031 (besser in 8 von 27), Skill 0.16 statt 0.25; auch die großen Gruppen gewinnen nichts.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "Eingänge (auf der LSTM-Basis)",
+  "run": "lstm_conv_reg_full_d_loc",
+  "label": "Anomalien statt Indizes",
+  "what": "Wetter als Abweichung vom Klima statt GDD, KDD, Wasserbilanz.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "Eingänge (auf der LSTM-Basis)",
+  "run": "lstm_conv_reg_full_cd_loc",
+  "label": "Indizes + Anomalien",
+  "what": "Beide Eingangssätze zusammen.",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Eingänge (auf der LSTM-Basis)",
+  "run": "lstm_conv_reg_full_cw_loc",
+  "label": "Indizes + Rohwetter",
+  "what": "Dazu Tmittel, Tmax, Tmin, Niederschlag.",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Eingänge (auf der LSTM-Basis)",
+  "run": "lstm_conv_reg_full_c_loconly",
+  "label": "Ohne Länder-One-Hot",
+  "what": "Nur Kultur und Ort als statische Eingänge; würde neue Länder (CH, UY) ohne Anpassung erlauben.",
+  "chip": "noise",
+  "verdict": "etwas schlechter"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_big_c_loc",
+  "label": "Größeres Netz",
+  "what": "LSTM 128, Faltung 64 Kanäle, Kopf 128.",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn_c_loc",
+  "label": "Attention-Pooling",
+  "what": "Gelerntes Gewicht pro Zeitschritt, gewichtetes Mittel zum letzten Zustand.",
+  "chip": "kept",
+  "verdict": "übernommen"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn_c_loc_s1",
+  "label": "Attention, Seed-Wiederholung",
+  "what": "Rauschmaß für Attention.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn_c_loc_6m",
+  "label": "Attention, 6 Mitglieder",
+  "what": "Beide Seed-Sätze gemittelt.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn4_c_loc",
+  "label": "4 Attention-Köpfe",
+  "what": "Vier Gewichtungen statt einer.",
+  "chip": "noise",
+  "verdict": "gleich, mehr Parameter"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn_st3_c_loc",
+  "label": "Feinere Zeitschritte",
+  "what": "Faltung mit Schritt 3 statt 5 Tagen (170 Schritte).",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Architektur",
+  "run": "lstm_conv_reg_full_attn_h128_c_loc",
+  "label": "LSTM 128",
+  "what": "Doppelt so großer LSTM-Zustand.",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Architektur",
+  "run": "tf_conv_reg_full_wu_c_loc",
+  "label": "Transformer statt LSTM",
+  "what": "Volle Attention zwischen den 102 Schritten, Warm-up, kleinere Lernrate.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "Datenprobleme",
+  "run": "lstm_conv_reg_full_clean_c_loc",
+  "label": "Markierte Labels weg",
+  "what": "Wiederholte Werte, Niveausprünge und leere Kulturmasken nicht trainieren.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "Datenprobleme",
+  "run": "lstm_conv_reg_full_clean_cs_c_loc",
+  "label": "+ Gewicht nach Kulturanteil",
+  "what": "Region-Jahre mit wenig Kulturfläche leichter gewichtet.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "Datenprobleme",
+  "run": "lstm_conv_reg_full_attn_share_c_loc",
+  "label": "Kulturanteil als Eingang",
+  "what": "Damit das Netz lernt, wie weit es dem gemischten NDVI trauen kann.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Datenprobleme",
+  "run": "lstm_conv_reg_full_attn_env_c_loc",
+  "label": "NDVI-Hüllkurve",
+  "what": "Obere Hüllkurve gegen Wolkeneinbrüche im NDVI.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Datenprobleme",
+  "run": "lstm_conv_reg_full_attn_huber_c_loc",
+  "label": "Huber-Verlust",
+  "what": "Robuster Verlust gegen Label-Rauschen.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Trend",
+  "run": "lstm_conv_reg_full_attn_uslope_c_loc",
+  "label": "+ Region-Steigungen",
+  "what": "Attention + Trendsteigung pro Region, zur Gruppensteigung geschrumpft (empirisches Bayes). Referenz bis 25. November.",
+  "chip": "kept",
+  "verdict": "übernommen, alte Referenz"
+ },
+ {
+  "fam": "Trend",
+  "run": "lstm_conv_reg_full_attn_uslope_c_loc_s1",
+  "label": "Region-Steigungen, Seed-Wiederholung",
+  "what": "Rauschmaß.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "Trend",
+  "run": "lstm_conv_reg_full_attn_uslope_c_loc_6m",
+  "label": "Region-Steigungen, 6 Mitglieder",
+  "what": "Beide Seed-Sätze gemittelt.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "Trainingseinstellungen (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_usd_c_loc",
+  "label": "Ziel pro Region skaliert",
+  "what": "Streuung pro Region statt pro Gruppe, zur Gruppe hin geschrumpft.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Trainingseinstellungen (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_lr5_c_loc",
+  "label": "Lernrate 5e-4",
+  "what": "Halbe Lernrate.",
+  "chip": "noise",
+  "verdict": "nicht besser"
+ },
+ {
+  "fam": "Trainingseinstellungen (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_do3_c_loc",
+  "label": "Weniger Regularisierung",
+  "what": "Dropout 0.3, Weight Decay 1e-4.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Trainingseinstellungen (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_noaug_c_loc",
+  "label": "Ohne Augmentierung",
+  "what": "Keine Verschiebung, kein Rauschen, keine NDVI-Skalierung.",
+  "chip": "noise",
+  "verdict": "im Rauschen"
+ },
+ {
+  "fam": "Trainingseinstellungen (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_nogw_c_loc",
+  "label": "Ohne Gruppengewichte",
+  "what": "Jedes Region-Jahr zählt gleich; Brasilien-Mais dominiert. Auch für die großen Gruppen nicht besser.",
+  "chip": "worse",
+  "verdict": "schlechter"
+ },
+ {
+  "fam": "NDVI-Quelle (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_ndvi250_c_loc",
+  "label": "250-m-NDVI, Maske pro Jahr",
+  "what": "NDVI aus unserem 250-m-MODIS mit Kulturmaske pro Jahr statt CY-Bench 5 km (China bleibt auf CY-Bench). In der EU springt die Maske 2018 und 2022 auf EUCROPMAP und verschiebt den NDVI genau in diesen Jahren.",
+  "chip": "worse",
+  "verdict": "Masken-Sprung, ersetzt"
+ },
+ {
+  "fam": "NDVI-Quelle (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc",
+  "label": "250-m-NDVI, statische Maske = Referenz",
+  "what": "Wie oben, aber jedes Jahr mit der WorldCereal-2021-Maske; keine Sprünge mehr. China bleibt bis Dezember auf CY-Bench-NDVI.",
+  "chip": "ref",
+  "verdict": "Referenz"
+ },
+ {
+  "fam": "NDVI-Quelle (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc_s1",
+  "label": "Referenz, Seed-Wiederholung",
+  "what": "Rauschmaß der Referenz.",
+  "chip": "base",
+  "verdict": "Kontrolle"
+ },
+ {
+  "fam": "NDVI-Quelle (auf Attention + Region-Steigungen)",
+  "run": "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc_6m",
+  "label": "Referenz, 6 Mitglieder",
+  "what": "Beide Seed-Sätze gemittelt. Gegen Region-Steigungen mit 6 Mitgliedern: Europa +0.006, besser in 21 von 27 Gruppen; klein, aber verlässlich.",
+  "chip": "ref",
+  "verdict": "Referenz 6M"
+ }
+]

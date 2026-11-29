@@ -1,0 +1,129 @@
+<div class="wrap">
+<header>
+  <div class="eyebrow">CY-Bench · Regionsmodelle · Stand 25. November 2026</div>
+  <h1>CY-Bench Regionsmodelle</h1>
+  <p class="lede">Ein einziges Modell sagt den Ertrag von Mais und Weizen für alle Regionen der Welt aus CY-Bench voraus, aus täglichen NDVI- und Wetterdaten einer Saison. Diese Seite zeigt, wie die aktuelle Referenz gebaut ist, welche Schritte sie besser gemacht haben und was wir probiert und verworfen haben. Alle Zahlen sind Test-Scores, Europa ist die Hauptansicht.</p>
+  <div class="facts">
+    <div class="fact"><b>67</b><span>Gruppen (Kultur × Land), ein Modell für alle</span></div>
+    <div class="fact"><b>228 760</b><span>Region-Jahre, Erntejahre 2002–2023</span></div>
+    <div class="fact"><b>50 · 27</b><span>bewertete Gruppen weltweit · davon Europa</span></div>
+    <div class="fact"><b>0.639</b><span>Gruppen-R² Europa, Referenz mit 6 Mitgliedern (nur Trend: 0.445)</span></div>
+    <div class="fact"><b>0.555</b><span>Zellen-R² Europa (Median), also innerhalb eines Jahres zwischen Regionen</span></div>
+  </div>
+</header>
+
+<section>
+  <h2>Aufgabe und Bewertung</h2>
+  <p>Jede Region hat eine Ertragsreihe über die Jahre. Das Modell lernt aus allen Ländern gleichzeitig und wird pro Jahr getestet: Ein Jahr wird komplett zurückgehalten (Test), das Folgejahr ebenfalls (nur für den Abbruch des Trainings), der Rest ist Training. Jedes Jahr ist einmal Test. So sieht das Modell weder Ertrag noch Wetter des Testjahres.</p>
+  <dl class="defs">
+    <div><dt>Gruppen-R²</dt><dd>Pro Kultur × Land über alle Testjahre zusammen. Enthält die Unterschiede zwischen Jahren und zwischen Regionen.</dd></div>
+    <div><dt>Zellen-R²</dt><dd>Pro Kultur × Land × Jahr zwischen den Regionen dieses Jahres. Zählt nur mit mindestens 10 Regionen (wie 10 Felder bei uns).</dd></div>
+    <div><dt>Skill</dt><dd>1 − Fehler des Modells / Fehler des Trends der Region. Zeigt, was über den Trend hinaus erklärt wird.</dd></div>
+    <div><dt>Jahres-r</dt><dd>Korrelation der mittleren Abweichung vom Trend über die Jahre: Trifft das Modell gute und schlechte Jahre?</dd></div>
+    <div><dt>Rauschregel</dt><dd>Eine Seed-Wiederholung schwankt pro Gruppe im Median um 0.02. Besser heißt: paariger Median-Gewinn klar über 0.02, besser in mindestens 2/3 der Gruppen, Zellen-R² nicht schlechter.</dd></div>
+    <div><dt>Vergleich zur Referenz</dt><dd>Median über die gemeinsamen Gruppen der Differenz zur Referenz <code>…attn_uslope_ndvi250s_c_loc</code> (3 Mitglieder), dazu wie viele Gruppen besser sind.</dd></div>
+  </dl>
+</section>
+
+<section>
+  <h2>So ist die Referenz gebaut</h2>
+  <p>Die Referenz heißt <code>lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc</code> (seit 25. November; davor dasselbe mit dem 5-km-NDVI von CY-Bench). Sie sagt nicht den Ertrag direkt voraus, sondern die Abweichung vom Trend der Region. Der Trend kommt danach wieder dazu.</p>
+  <div class="pipe" role="list">
+    <div class="stage" role="listitem"><span class="k">Eingang</span><h3>Tägliche Saisonreihe</h3><p>NDVI aus MODIS 250 m mit statischer Kulturmaske (China noch CY-Bench 5 km) mit Beobachtungs-Flag, GDD und kumulierte GDD, Hitzetage (KDD), Frost, ET0, Wasserbilanz (1 und 30 Tage), Strahlung.</p><span class="shape">510 Tage × 10</span></div>
+    <div class="stage" role="listitem"><span class="k">Statisch</span><h3>Kultur, Land, Ort</h3><p>Kultur und Land als One-Hot, der Ort als Sinus/Kosinus-Kodierung von Breite und Länge auf drei Skalen.</p><span class="shape">+ 15 Ort-Merkmale</span></div>
+    <div class="stage" role="listitem"><span class="k">Verdichten</span><h3>Faltung über die Zeit</h3><p>Conv1d mit 32 Kanälen, 7-Tage-Fenster, Schritt 5 Tage. Gelernt statt fester Monatsmittel.</p><span class="shape">102 Schritte × 32</span></div>
+    <div class="stage" role="listitem"><span class="k">Sequenz</span><h3>LSTM</h3><p>Liest die 102 Schritte der Reihe nach. Die statischen Merkmale gehen mit hinein.</p><span class="shape">64 Einheiten</span></div>
+    <div class="stage" role="listitem"><span class="k">Zusammenfassen</span><h3>Attention-Pooling</h3><p>Ein gelerntes Gewicht pro Schritt. Das gewichtete Mittel kommt zum letzten Zustand dazu. Bei Weizen DE liegt das Maximum etwa Mitte Juli.</p><span class="shape">1 Kopf</span></div>
+    <div class="stage out" role="listitem"><span class="k">Ausgang</span><h3>Abweichung + Trend</h3><p>Abweichung in Standardabweichungen der Gruppe. Trend = Achsenabschnitt pro Region + Steigung pro Region, zur Gruppensteigung hin geschrumpft.</p><span class="shape">t/ha pro Region-Jahr</span></div>
+  </div>
+  <div class="train">
+    <div><b>Training</b><span>Jede Epoche ein voller Durchgang über alle Trainings-Region-Jahre, Abbruch am Verlust des Folgejahres.</span></div>
+    <div><b>Gruppengewichte</b><span>Verlustgewicht 1/√(Region-Jahre der Gruppe), auf Mittel 1 normiert. Sonst dominiert Brasilien-Mais (43 % aller Zeilen).</span></div>
+    <div><b>Gegen Auswendiglernen</b><span>Dropout 0.4, Weight Decay 1e-3, Rauschen auf den Eingängen, Fenster ±10 Tage verschoben, NDVI zufällig skaliert und verschoben.</span></div>
+    <div><b>Ensemble</b><span>3 Seeds gemittelt (Referenz), 6 Seeds in der <code>_6m</code>-Variante.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Der Weg zur Referenz</h2>
+  <p>Die Schritte, die übernommen wurden, jeweils als Test-Score. Der größte Sprung ist vom linearen Modell zum LSTM. Attention-Pooling und die Region-Steigungen bringen danach je etwa +0.01 bis +0.02, der 250-m-NDVI noch einmal +0.006 (paarig, 6 gegen 6 Mitglieder). Das liegt unter der Rauschgrenze, war aber über die Gruppen konsistent. Die letzten zwei Stufen sind mit 6 Mitgliedern gezeigt: Mit 3 Mitgliedern schwankt der Europa-Wert allein durch die Seeds um etwa ±0.01.</p>
+  <div class="controls">
+    <span><span class="ctl-label">Gruppen</span><span class="seg" id="segLadder"></span></span>
+    <span class="legend"><span><i style="background:var(--s1)"></i>Gruppen-R²</span><span><i style="background:var(--s3)"></i>Zellen-R²</span></span>
+  </div>
+  <div class="chartbox"><svg id="ladder" role="img" aria-label="Gruppen- und Zellen-R² der übernommenen Schritte"></svg></div>
+  <p class="small muted">Die Region-Steigungen ändern auch den Trend selbst. Ein Teil ihres Gewinns ist also ein besserer Trend, nicht ein besseres Netz. Für neue Felder ohne eigene Ertragsreihe gibt es diesen Teil nicht.</p>
+</section>
+
+<section>
+  <h2>Alle Läufe</h2>
+  <p>Jede Zeile ist ein vollständiger Lauf über alle 22 Testjahre. Die Spalte „zur Referenz“ vergleicht mit der heutigen Referenz. Ältere Varianten wurden damals gegen ihre eigene Basis entschieden und liegen hier deshalb auch um den späteren Fortschritt zurück. Die Einstufung in der letzten Spalte ist die Entscheidung von damals.</p>
+  <div class="controls">
+    <span><span class="ctl-label">Gruppen</span><span class="seg" id="segRuns"></span></span>
+    <span class="legend"><span class="chip ref">Referenz</span><span class="chip kept">übernommen</span><span class="chip noise">im Rauschen</span><span class="chip worse">schlechter</span><span class="chip base">Basislinie / Kontrolle</span></span>
+  </div>
+  <div class="ledger"><table id="runs"></table></div>
+</section>
+
+<section>
+  <h2>Weltkarte</h2>
+  <p>Jede Region einzeln, für das gewählte Modell. <b>R² der Region</b> misst über ihre Testjahre, wie gut die Vorhersage ihrer Ertragsreihe folgt; der Trend steckt darin. <b>Skill</b> zeigt, was über den Trend der Region hinaus erklärt wird. <b>Δ zur Referenz</b> ist das R² der Region minus das der Referenz mit 6 Mitgliedern. Regionen mit weniger als 8 Testjahren bleiben grau. Zoomen mit dem Mausrad, zwei Fingern oder den Knöpfen, verschieben durch Ziehen.</p>
+  <div class="controls">
+    <label><span class="ctl-label">Modell</span><select id="mModel"></select></label>
+    <span><span class="ctl-label">Kultur</span><span class="seg" id="segCrop"></span></span>
+    <span><span class="ctl-label">Maß</span><span class="seg" id="segMeasure"></span></span>
+    <span><span class="ctl-label">Ausschnitt</span><span class="seg" id="segView"></span></span>
+  </div>
+  <div class="mapbox" id="mapbox"><canvas id="map" aria-label="Weltkarte der Ergebnisse pro Region"></canvas><canvas id="mapOver" class="over"></canvas><div class="mzoom"><button type="button" id="zIn" aria-label="Hineinzoomen">+</button><button type="button" id="zOut" aria-label="Herauszoomen">−</button><button type="button" id="zReset" aria-label="Ausschnitt zurücksetzen" title="Ausschnitt zurücksetzen">⟲</button></div><div class="mstatus" id="mStatus">Karte wird geladen …</div></div>
+  <div class="mrow"><div class="mlegend" id="mLegend"></div><div class="mstats" id="mStats"></div></div>
+  <p class="small muted">Das R² einer einzelnen Region beruht auf 8 bis 22 Jahren und schwankt entsprechend. Für Entscheidungen zählen die Gruppen- und Zellen-R² oben. Im Tooltip steht zusätzlich das Gruppen-R² von Kultur × Land für das gewählte Modell.</p>
+</section>
+
+<section>
+  <h2>Pro Gruppe</h2>
+  <p>Wo hilft das Netz über den Trend hinaus? Pro Gruppe der Trend allein, das lineare Modell (Ridge) und die Referenz mit 6 Mitgliedern. Sortiert nach Größe der Gruppe.</p>
+  <div class="controls">
+    <span><span class="ctl-label">Gruppen</span><span class="seg" id="segGroups"></span></span>
+    <span><span class="ctl-label">Maß</span><span class="seg" id="segMetric"></span></span>
+    <span class="legend"><span><i class="dot" style="background:var(--s3)"></i>nur Trend</span><span><i class="dot" style="background:var(--s2)"></i>Ridge (Indizes)</span><span><i class="dot" style="background:var(--s1)"></i>Referenz, 6 Mitglieder</span></span>
+  </div>
+  <div class="chartbox"><svg id="groups" role="img" aria-label="R² pro Gruppe: Trend, Ridge, Referenz"></svg></div>
+  <p class="small muted">Gruppen-R² über alle Testjahre, Zellen-R² als Median über die Jahre der Gruppe. In Klammern die Region-Jahre. Werte unter −0.2 sind am linken Rand abgeschnitten.</p>
+</section>
+
+<section>
+  <h2>Was das Modell kann und was nicht</h2>
+  <div class="cols">
+    <div>
+      <h3>Gute und schlechte Jahre</h3>
+      <p>Gemessen an der vorherigen Referenz (ohne 250-m-NDVI, <code>docs/cybench_model_odd_years.md</code>): Die Richtung der Abweichung vom Mittel trifft das Modell gut: Median-Korrelation 0.55 über die Gruppen, in Europa ebenso. Der Trend allein schafft 0.15. Bei echten Ausreißerjahren stimmt die Richtung in 48 von 52 Fällen.</p>
+      <p>Die Größe der Ausreißer erfasst das Modell aber nur zu etwa 28 %. US-Mais 2012: −24 % beobachtet, −5 % vorhergesagt. Rumänien-Mais 2007: −62 % gegen −36 %. Extreme werden stark gedämpft.</p>
+    </div>
+    <div>
+      <h3>Datenfehler</h3>
+      <p>Bei wahrscheinlichen Fehlern in den Ertragsdaten folgt das Modell dem Label nicht. Beispiele sind Spanien-Mais 2002, Angola 2009, Äthiopien 2006 und Burkina Faso 2017. Es lässt sich davon also nicht täuschen, verliert dort aber R².</p>
+      <p>Markierte Labels aus dem Training zu nehmen hat nicht geholfen (<code>_clean</code>): 19 % weniger Trainingszeilen kosten mehr als ihr Rauschen.</p>
+    </div>
+    <div>
+      <h3>Vergleich mit der Literatur</h3>
+      <p>Kallenberg, Janz et al. (2026) finden auf CY-Bench mit einem Modell pro Land eine Median-Anomaliekorrelation von etwa 0.13–0.18. Unsere 0.55 sind damit nicht 1:1 vergleichbar: Wir testen jedes Jahr einzeln (LOYO), sie die letzten 5 Jahre vorwärts. Wir haben ein Weltmodell und einen anderen Trend.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Einschränkungen</h2>
+  <ul class="small">
+    <li><b>Nur Test-Scores, ein Durchgang.</b> Jedes Jahr ist genau einmal Test. Es gibt keinen zweiten unabhängigen Test-Satz.</li>
+    <li><b>Kleine Gruppen schwanken stark.</b> Viele europäische Gruppen haben unter 20 Regionen pro Jahr. Seed-Rauschen pro Gruppe: Median 0.02, p90 0.07.</li>
+    <li><b>Region-Steigungen übertragen sich nicht auf neue Felder.</b> Sie brauchen die eigene Ertragsreihe der Region.</li>
+    <li><b>Labels bereinigt und verschoben.</b> Erntejahr-Verschiebungen und Ausreißer sind nach den Länder-Checks behandelt. Die drei zuletzt gefundenen Korrekturen (Mais PT +1 → 0, Weizen IN 0 → −1, Mais ES 2002 entfernen) sind noch nicht angewendet.</li>
+    <li><b>250-m-NDVI ohne China.</b> Die Referenz nutzt unseren 250-m-MODIS-NDVI mit der statischen WorldCereal-Maske. Für China ist er wegen des Earth-Engine-Kontingents noch nicht gerechnet, dort bleibt der 5-km-NDVI von CY-Bench bis zum Nachholen im Dezember. Der Gewinn ist klein (Europa +0.006, besser in 21 von 27 Gruppen, 6 gegen 6 Mitglieder), im linearen Test waren es +0.03.</li>
+    <li><b>Keine gespeicherten Gewichte.</b> Die Läufe speichern nur Vorhersagen. Für das Vortraining und das spätere Feintuning braucht es einen Lauf, der die Gewichte sichert.</li>
+  </ul>
+</section>
+
+<footer>Quellen: <code>docs/cybench_baselines_world.md</code> (Skript <code>scripts/cybench/05_region_baselines.py</code>, erzeugt am 25. November 2026), <code>docs/cybench_model_odd_years.md</code>, Plan <code>.claude/plans/cybench.md</code>. Gruppen mit mindestens 10 Regionen pro Jahr bewertet.</footer>
+</div>
+<div class="tip" id="tip" hidden></div>
+

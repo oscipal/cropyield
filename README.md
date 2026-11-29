@@ -111,6 +111,7 @@ scripts/
     21_district_correction.py post-hoc correction of cv_1d_aug_fz by the district level within each year (slope per country x crop, leave-one-year-out, new-farm variant; no training) -> docs/cybench_district_correction.md
     19_embedding_residuals.py ridge on the frozen region model's embedding / score vs the out-of-sample errors of cv_1d_aug_fz (does it know more?) -> docs/cybench_embedding_residuals.md
     atlas/                    parts of the German "CY-Bench Atlas" page for the supervisors (exports, HTML / JS; see atlas/README.md)
+    models_page/              parts of the German "CY-Bench Regionsmodelle" page (run ledger, world map; see models_page/README.md)
 src/
   config.py               loads configs/paths.yaml
   loader.py               load(): pick features and time grid, get arrays; fit_scaler, YieldDataset (torch)
