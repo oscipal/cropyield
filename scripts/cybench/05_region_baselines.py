@@ -699,6 +699,9 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
             if bad >= HP["patience"]:
                 break
     model.load_state_dict(best_state)
+    if opts.get("keep_state"):   # trained weights for the fine-tuning on fields (15_pretrain.py)
+        opts.setdefault("_states", []).append({"state": {k: v.cpu() for k, v in best_state.items()},
+                                               "val_loss": best, "epochs": ep + 1})
     preds = []
     attn = None
     for i, d in enumerate(pred_rows):
@@ -711,6 +714,19 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------------------------------- run
+def fold_scale(tr: pd.DataFrame, resid: np.ndarray, opts: dict):
+    """Target scale per row of one fold, from the training residuals: the group SD, or (*_usd) the unit residual SD
+    pooled to the group SD with USD_PRIOR degrees of freedom."""
+    sd = pd.Series(resid).groupby(tr["group"].to_numpy()).std()
+    sd = sd.where(sd > 0).fillna(sd.median())      # groups with a single training value
+    if not opts.get("unit_sd"):
+        return lambda d: d["group"].map(sd).to_numpy()
+    u = pd.DataFrame({"series": tr["series"].to_numpy(), "r2": resid ** 2,
+                      "g2": tr["group"].map(sd).to_numpy() ** 2}).groupby("series")
+    usd = np.sqrt((u["r2"].sum() + USD_PRIOR * u["g2"].first()) / (u.size() - 1 + USD_PRIOR))
+    return lambda d: d["series"].map(usd).fillna(d["group"].map(sd)).to_numpy()
+
+
 def xgb_member(Ftr, ztr, wtr, Fva, zva, wva, Fp: list, seed: int) -> list[np.ndarray]:
     import xgboost as xgb
     m = xgb.XGBRegressor(**XGB, tree_method="hist", device="cuda", random_state=seed)
@@ -791,16 +807,8 @@ def run(args, work: Path) -> None:
             seen = set(tr["group"])
             parts = {"test": rows[(rows["year"] == T) & rows["group"].isin(seen)],
                      "val": rows[(rows["year"] == Vs[0]) & rows["group"].isin(seen)]}
-            tr_trend = tfun(tr, tr)
-            resid = tr["yield"].to_numpy() - tr_trend
-            sd = pd.Series(resid).groupby(tr["group"].to_numpy()).std()
-            sd = sd.where(sd > 0).fillna(sd.median())      # groups with a single training value
-            scale = lambda d: d["group"].map(sd).to_numpy()          # target scale per row: the group SD
-            if opts.get("unit_sd"):   # unit residual SD pooled to the group SD with USD_PRIOR degrees of freedom
-                u = pd.DataFrame({"series": tr["series"].to_numpy(), "r2": resid ** 2,
-                                  "g2": tr["group"].map(sd).to_numpy() ** 2}).groupby("series")
-                usd = np.sqrt((u["r2"].sum() + USD_PRIOR * u["g2"].first()) / (u.size() - 1 + USD_PRIOR))
-                scale = lambda d: d["series"].map(usd).fillna(d["group"].map(sd)).to_numpy()
+            resid = tr["yield"].to_numpy() - tfun(tr, tr)
+            scale = fold_scale(tr, resid, opts)
             ztr = resid / scale(tr)
             preds = {}
             for role, d in parts.items():
