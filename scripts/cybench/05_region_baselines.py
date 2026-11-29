@@ -8,6 +8,8 @@ visualizer or reported until the user asks.
         --members 1 --verbose                                                      # timing / loss per epoch
     python -I scripts/cybench/05_region_baselines.py --report-only                 # rewrite the doc from the preds
     python -I scripts/cybench/05_region_baselines.py --methods xgb_uslope_ndvi250s blend_xgb --variants c_loc
+    python -I scripts/cybench/05_region_baselines.py --methods trend lstm_conv_reg_full_attn_uslope_ndvi250s \
+        --variants c_loc --walk-forward 8                                          # forecast protocol, 2016-2023
     python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full --variants c_loc --seed-offset 3 \
         --tag _s1                                                                  # seed repeat (noise floor)
 
@@ -122,6 +124,12 @@ Tree model and blend (user 2026-11-27: a second, different model next to the LST
     blend_xgb           mean of xgb_uslope_ndvi250s and the reference REF_RUN (fixed 1:1, nothing fitted) ->
                         blend_xgb_<variant>.parquet; compare it also with REF_RUN_6m (6 LSTM members), since the
                         blend averages more models than the 3-member reference
+Walk-forward (--walk-forward N; user 2026-11-28, the protocol of the CY-Bench benchmark paper instead of leave one
+year out): test years = the last N years; for test year T the training uses only years before T - 1, val year =
+T - 1 (early stopping only), so nothing from T or later is seen, as in a real forecast (the trend is fitted on the
+training years and extrapolated two years). Outputs in <work_dir>/cybench/baselines_world_wf/; report
+docs/cybench_walk_forward.md: the same run under leave one year out (baselines_world/, same test years) next to it;
+each group is scored on its own last WF_LAST test years (as the paper: European statistics mostly end in 2020).
 Outputs: <work_dir>/cybench/baselines_world/<method>_<variant>.parquet (role, fold, series, crop, country, adm_id,
 year, obs, trend, pred), docs/cybench_baselines_world.md (val and test side by side).
 """
@@ -220,6 +228,7 @@ TREE_RUNS = {"xgb_uslope_ndvi250s": {"val_years": 1, "unit_slope": True, "ndvi25
 XGB = {"n_estimators": 5000, "learning_rate": 0.05, "max_depth": 6, "min_child_weight": 20, "subsample": 0.8,
        "colsample_bytree": 0.5, "reg_lambda": 1.0, "early_stopping_rounds": 100}
 SOIL = ["awc", "bulk_density", "drainage_class"]
+WF_LAST = 5   # walk-forward report: each group's last WF_LAST test years
 SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
@@ -270,9 +279,12 @@ def load_data(work: Path, fao: bool = False) -> tuple[np.ndarray, pd.DataFrame, 
     return X, series, rows
 
 
-def folds(rows: pd.DataFrame, val_years: int = 1) -> list[tuple[int, list[int]]]:
-    """(test year, val years): the val years are the next val_years years, cyclic."""
+def folds(rows: pd.DataFrame, val_years: int = 1, walk_forward: int = 0) -> list[tuple[int, list[int]]]:
+    """(test year, val years): the val years are the next val_years years, cyclic; walk_forward = N: the last N years,
+    each with the year before as val year."""
     yrs = sorted(rows["year"].unique())
+    if walk_forward:
+        return [(t, [t - 1]) for t in yrs[-walk_forward:]]
     return [(t, [yrs[(i + j) % len(yrs)] for j in range(1, val_years + 1)]) for i, t in enumerate(yrs)]
 
 
@@ -723,7 +735,7 @@ def run(args, work: Path) -> None:
     if fao and len(args.methods) > 1:
         raise SystemExit("a fao_shift run changes the labels: run it alone")
     X, series, rows = load_data(work, fao=fao)
-    out = work / "cybench" / "baselines_world"
+    out = work / "cybench" / ("baselines_world_wf" if args.walk_forward else "baselines_world")
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device("cuda")
     print(f"{len(rows)} region-years, {rows['series'].nunique()} series", flush=True)
@@ -756,7 +768,7 @@ def run(args, work: Path) -> None:
                      extra_static=soil_static(series, work) if soil else None)
              if method in LSTM_RUNS else None)
         tfun = functools.partial(trend, unit_slope=opts.get("unit_slope", False))
-        fl = [f for f in folds(rows, opts["val_years"]) if not args.folds or f[0] in args.folds]
+        fl = [f for f in folds(rows, opts["val_years"], args.walk_forward) if not args.folds or f[0] in args.folds]
         # finished folds are saved after each fold (<dst>.partial.parquet) and skipped on a restart
         part = dst.with_suffix(".partial.parquet")
         res = [pd.read_parquet(part)] if part.exists() and not args.folds and not args.force else []
@@ -773,6 +785,8 @@ def run(args, work: Path) -> None:
             if T in done:
                 continue
             tr = rows[~rows["year"].isin([T, *Vs])]
+            if args.walk_forward:   # only the past: no year after the val year
+                tr = tr[tr["year"] < min(Vs)]
             # groups without training years in this fold cannot be predicted (no trend): left out of test / val
             seen = set(tr["group"])
             parts = {"test": rows[(rows["year"] == T) & rows["group"].isin(seen)],
@@ -951,6 +965,90 @@ def report_world(work: Path, out_md: Path) -> None:
     print(f"wrote {out_md}")
 
 
+def report_walk_forward(work: Path, out_md: Path) -> None:
+    """Walk-forward runs (baselines_world_wf/) next to the same runs under leave one year out on the same test years:
+    the field-CV metrics (median group / cell R², paired) and the CY-Bench paper's view (per crop x country R² and
+    NRMSE over the test years, median per crop)."""
+    wf = cb.region_runs(work / "cybench" / "baselines_world_wf")
+    loyo = cb.region_runs(work / "cybench" / "baselines_world")
+    names = [n for n in ["trend_none", f"{REF_RUN}"] if n in wf and n in loyo] + \
+        sorted(n for n in wf if n in loyo and n not in ("trend_none", REF_RUN))
+    if not names:
+        print("no walk-forward predictions yet")
+        return
+    t0 = wf[names[0]].query("role == 'test'")
+    years = sorted(t0["year"].unique())
+    last = (t0[["crop", "country", "year"]].drop_duplicates().sort_values("year")
+            .groupby(["crop", "country"]).tail(WF_LAST))          # each group's last WF_LAST test years
+    sets = {"Europe": lambda k: k in cb.EUROPE, "all groups": lambda k: True,
+            "ours (AR / BR / DE)": lambda k: k in {"AR", "BR", "DE"}}
+    tab, sec = {}, []
+    for n in names:
+        for proto, runs in (("walk-forward", wf), ("leave one year out", loyo)):
+            r = runs[n][runs[n]["role"] == "test"].merge(last, on=["crop", "country", "year"])
+            if n == "trend_none":
+                r = r.assign(pred=r["trend"])
+            g, c = cb.region_cv_tables(r)
+            tab[(n, proto)] = (g.set_index(["crop", "country"]), c.set_index(["crop", "country", "year"]))
+            for (cr, cc), d in r.groupby(["crop", "country"]):
+                if d["year"].nunique() >= 2:
+                    sec.append({"run": n, "proto": proto, "crop": cr, "country": cc, **group_scores(d)})
+    sec = pd.DataFrame(sec)
+    L = ["# CY-Bench region models: walk-forward vs leave one year out", "",
+         f"Generated {date.today()} by `scripts/cybench/05_region_baselines.py --walk-forward` (plan "
+         f"`.claude/plans/cybench.md`). Walk-forward test years {years[0]}–{years[-1]}; every crop × country is scored "
+         f"on its own last {WF_LAST} of them (as the paper's last 5 years per country). *Walk-forward* (the protocol of the CY-Bench "
+         "benchmark paper, a real forecast): for test year T the models train only on years before T − 1, T − 1 is the "
+         "val year (early stopping), the trend is extrapolated two years. *Leave one year out*: the same run as in "
+         "`docs/cybench_baselines_world.md`, which trains on all other years (also later ones), scored on the same test "
+         "years. Both: one world model, test scores only. Main metrics as there (cells ≥ 10 regions); *paired* = "
+         "median over the common groups of walk-forward − leave one year out, with the number where walk-forward is "
+         "better. Paper view: per crop × country over the test years (≥ 2), R² and NRMSE (RMSE in % of the mean "
+         "yield), median over the countries of a crop. Not 1:1 comparable with the paper (it trains one model per "
+         "country with weekly inputs; we train one world model).", "",
+         "Test years per European group: " + ", ".join(
+             f"{k}: {v}" for k, v in last[last["country"].isin(cb.EUROPE)].groupby(["crop", "country"])["year"]
+             .agg(lambda s: f"{s.min()}–{s.max()}").value_counts().items()) + " groups (CY-Bench's European statistics "
+         "mostly end in 2020, Germany 2021).", ""]
+    for label, keep in sets.items():
+        L += [f"## {label}", "", "| run | protocol | groups | group R² | cell R² | group rRMSE % | group R² paired | "
+              "cell R² paired |", "|---|---|---|---|---|---|---|---|"]
+        for n in names:
+            for proto in ("leave one year out", "walk-forward"):
+                g, c = tab[(n, proto)]
+                g = g[[keep(k) for k in g.index.get_level_values("country")]]
+                c = c[[keep(k) for k in c.index.get_level_values("country")]]
+                pg = pc = "–"
+                if proto == "walk-forward":
+                    g0, c0 = tab[(n, "leave one year out")]
+                    pg, pc = _paired(g["r2"], g0["r2"].reindex(g.index)), _paired(c["r2"], c0["r2"].reindex(c.index))
+                L.append(f"| `{n}` | {proto} | {len(g)} | {fmt(g['r2'].median(), '.3f')} | "
+                         f"{fmt(c['r2'].median(), '.3f')} | {fmt(g['rrmse'].median(), '.1f')} | {pg} | {pc} |")
+        L.append("")
+    L += ["## Paper view: median over the countries of a crop, R² / NRMSE %", "",
+          "| run | protocol | " + " | ".join(f"{cr} {s}" for s in ("Europe", "all") for cr in ("maize", "wheat")) + " |",
+          "|---|---|" + "---|" * 4]
+    for n in names:
+        for proto in ("leave one year out", "walk-forward"):
+            cells = []
+            for s in ("Europe", "all"):
+                for cr in ("maize", "wheat"):
+                    d = sec[(sec["run"] == n) & (sec["proto"] == proto) & (sec["crop"] == cr)]
+                    d = d[d["country"].map(sets[s if s == "Europe" else "all groups"])]
+                    cells.append(f"{fmt(d['r2'].median())} / {fmt(d['nrmse'].median(), '.1f')} (n {len(d)})")
+            L.append(f"| `{n}` | {proto} | " + " | ".join(cells) + " |")
+    L += ["", "## Germany per crop: R² / NRMSE % over the test years", "", "| run | protocol | maize DE | wheat DE |",
+          "|---|---|---|---|"]
+    for n in names:
+        for proto in ("leave one year out", "walk-forward"):
+            d = sec[(sec["run"] == n) & (sec["proto"] == proto) & (sec["country"] == "DE")].set_index("crop")
+            L.append(f"| `{n}` | {proto} | " + " | ".join(
+                f"{fmt(d.loc[cr, 'r2'])} / {fmt(d.loc[cr, 'nrmse'], '.1f')}" if cr in d.index else "–"
+                for cr in ("maize", "wheat")) + " |")
+    out_md.write_text("\n".join(L) + "\n")
+    print(f"wrote {out_md}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--methods", nargs="+", default=["trend", "ridge", "lstm"])
@@ -959,6 +1057,7 @@ def main() -> None:
     ap.add_argument("--members", type=int, default=3)
     ap.add_argument("--seed-offset", type=int, default=0, help="LSTM member seeds = offset + 0..members-1")
     ap.add_argument("--tag", default="", help="suffix of the output name, e.g. _s1 for a seed repeat")
+    ap.add_argument("--walk-forward", type=int, default=0, help="test on the last N years, train only on the past")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--out", default=str(REPO_ROOT / "docs" / "cybench_baselines_world.md"))
@@ -972,7 +1071,9 @@ def main() -> None:
     work = load_paths()["work_dir"]
     if not args.report_only:
         run(args, work)
-    if not args.folds:
+    if args.walk_forward and not args.folds:
+        report_walk_forward(work, REPO_ROOT / "docs" / "cybench_walk_forward.md")
+    elif not args.folds:
         report_world(work, Path(args.out))
 
 
