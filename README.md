@@ -308,6 +308,8 @@ python scripts/LSTM/24_data_audit.py --config cv_1d_aug_fz   # data audit of the
 python scripts/LSTM/04_train_v2.py --config configs/cv/1d_aug_prevsow_fz.yaml --no-wandb   # + previous crop + sowing day (~1 h)
 python scripts/LSTM/22_cv_report.py --configs cv_1d_aug_prevsow_fz cv_1d_aug_fz_s2 --ref cv_1d_aug_fz --out docs/results_cv_prevsow.md
 python scripts/LSTM/26_ceiling.py --config cv_1d_aug_fz       # ceiling analysis -> docs/ceiling_analysis.md (~1 min)
+python scripts/LSTM/04_train_v2.py --config configs/cv/1d_aug_cut60_fz.yaml --no-wandb   # in-season: inputs end 60 d before the typical harvest (~1 h)
+python scripts/LSTM/04_train_v2.py --config configs/cv/1d_aug_cut30_fz.yaml --no-wandb   # in-season: 30 d before (~1 h)
 python scripts/LSTM/25_tabular.py                            # tabular field models (TabPFN v2, XGBoost, blend), 6 folds (~10 min)
 python scripts/LSTM/22_cv_report.py --configs cv_tab_tabpfn cv_tab_xgb cv_tab_blend cv_1d_aug_fz_s2 --ref cv_1d_aug_fz --out docs/results_cv_tabular.md
 python -I scripts/cybench/01_inventory.py                    # CY-Bench inventory + parquet copies -> docs/cybench_inventory.md (~15 min first time)

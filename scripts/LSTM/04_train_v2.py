@@ -291,7 +291,7 @@ def add_daily(X: dict, idx: dict, meta: pd.DataFrame, names: list[str], spec) ->
     return {r: (*X[r], torch.from_numpy(dfi[r].astype(np.int64)), D) for r in X}
 
 
-TIME_OPTIONS = ("align", "season")                                 # applied to train, val and test
+TIME_OPTIONS = ("align", "season", "cutoff")                       # applied to train, val and test
 FILTER_OPTIONS = ("edge_buffer_m", "min_observed", "countries", "crops", "years",
                   "max_large_patch_share", "drop_quality")   # inputs.train_filters only
 
@@ -299,7 +299,7 @@ FILTER_OPTIONS = ("edge_buffer_m", "min_observed", "countries", "crops", "years"
 def loader_inputs(split_name: str, inputs: dict, patch: int | None):
     """X[r] = (Xd float16 (n, T, F), Xs float16 (n, S), nbr or None) and the pixel rows of every set, from
     src/loader.py, z-scored with training statistics in float32, NaN -> 0 (`observed` marks real steps).
-    Config: inputs.features (list of specs), inputs.grid, optional inputs.align / inputs.season (all sets) and
+    Config: inputs.features (list of specs), inputs.grid, optional inputs.align / season / cutoff (all sets) and
     inputs.train_filters (training pixels only, so val / test stay comparable between runs)."""
     common = {"features": inputs["features"], "grid": inputs["grid"],
               **{k: inputs[k] for k in TIME_OPTIONS if k in inputs}}

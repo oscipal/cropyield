@@ -29,6 +29,10 @@ Time axis (dynamic features):
              the harvest window). E.g. align="harvest", season=(-360, -60): inputs end two months before harvest.
              Sowing dates: Uruguay all "Estimated" (day 314-315); 16 German and 19 Swiss field-years use a fixed
              290 / 333 days before harvest.
+    cutoff   days before the typical harvest: steps whose window ends later than (median harvest day of the
+             field's country x crop over all field-years) - cutoff are missing (NaN, observed 0), so the model sees
+             the season only up to then (in-season forecast). The typical, not the field's own harvest date, so
+             nothing about the field-year's timing leaks; the time axis (align / season) stays as it is.
 
 Pixels (applied in this order, the same for every feature):
     split + role, or fields       which field-years
@@ -272,7 +276,7 @@ def neighbours(rows: np.ndarray, k: int) -> np.ndarray:
 
 def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid="10d", fields=None,
           countries=None, crops=None, years=None, edge_buffer_m=0.0, min_observed=0, pixels_per_field=None,
-          seed=0, align="calendar", season=None, exclude_fields=None) -> dict:
+          seed=0, align="calendar", season=None, exclude_fields=None, cutoff=None) -> dict:
     """Resolved features, time axis and pixel rows of a load() / fit_scaler() call."""
     if grid not in GRIDS:
         raise ValueError(f"grid must be one of {list(GRIDS)}, got {grid!r}")
@@ -294,7 +298,7 @@ def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid
     m = np.arange(-(-lo // wd), -(-hi // wd))           # steps whose start day m * wd lies in [lo, hi)
     plan = {"split": split, "meta_all": meta_all, "work": work, "gdir": gdir, "groups": groups, "dyn_g": dyn_g,
             "sta_g": [g for g in groups if not g.dynamic], "T_grid": T, "start": start, "wd": wd, "steps": m,
-            "align": align}
+            "align": align, "cutoff": cutoff}
 
     rows = select_rows(split, role, fields)
     for col, keep in (("country", countries), ("crop", crops), ("year", years)):
@@ -317,6 +321,17 @@ def _plan(split=None, role="train", features=("s2", "indices", "observed"), grid
     return plan
 
 
+@lru_cache(maxsize=1)
+def typical_harvest() -> pd.Series:
+    """Per field-year: the median harvest day (cube day axis) of its country x crop over all field-years."""
+    m = _base()["meta"].drop_duplicates("field").set_index("field")[["country", "crop"]].astype(str)
+    h = seasons()["harvest_day"].reindex(m.index)
+    med = h.groupby([m["country"], m["crop"]]).transform("median")
+    if med.isna().any():
+        raise ValueError(f"{int(med.isna().sum())} field-years have no harvest date in their country x crop")
+    return med
+
+
 def _origin_window(plan: dict, field: np.ndarray) -> np.ndarray:
     """Grid window index of the time origin of every row's field-year (may lie outside the grid)."""
     start, wd = plan["start"], plan["wd"]
@@ -336,13 +351,14 @@ def load(split: str | None = None, role: str | list[str] = "train", features: li
          season: tuple[int, int] | None = None, countries: list[str] | None = None, crops: list[str] | None = None,
          years: list[int] | None = None, edge_buffer_m: float = 0.0, min_observed: int = 0,
          pixels_per_field: int | None = None, seed: int = 0, patch: int | None = None, dtype=np.float16,
-         scaler: Scaler | None = None, verbose: bool = True, exclude_fields: list[str] | None = None) -> Data:
+         scaler: Scaler | None = None, verbose: bool = True, exclude_fields: list[str] | None = None,
+         cutoff: int | None = None) -> Data:
     """Inputs and target of one split role (e.g. "world/loyo/all", "train"), or of explicit `fields`, or of all
     pixels (split=None). See the module docstring. With `scaler` (from fit_scaler) the features are z-scored in
     float32 before they are stored and NaN -> 0 (d.normalized = True): one rounding to `dtype` only, the form
     the training script uses."""
     p = _plan(split, role, features, grid, fields, countries, crops, years, edge_buffer_m, min_observed,
-              pixels_per_field, seed, align, season, exclude_fields)
+              pixels_per_field, seed, align, season, exclude_fields, cutoff)
     meta_all, rows, steps = p["meta_all"], p["rows"], p["steps"]
     dyn_names, sta_names = p["dyn_names"], p["sta_names"]
     n, T = len(rows), len(steps)
@@ -443,6 +459,8 @@ def _dyn_blocks(plan: dict, dyn_g: list, rows: np.ndarray):
     gdir, T, wd, steps = plan["gdir"], plan["T_grid"], plan["wd"], plan["steps"]
     field = plan["meta_all"]["field"].to_numpy()[rows]
     k0 = _origin_window(plan, field)
+    if plan["cutoff"] is not None:
+        last = typical_harvest().reindex(field).to_numpy() - plan["cutoff"]
     s2_mm = np.load(gdir / "dyn.npy", mmap_mode="r")
     per_field = {}                      # per-field-year sources on the grid: group -> (array, row per pixel, columns)
     for src in ("weather", "era5land"):
@@ -484,6 +502,8 @@ def _dyn_blocks(plan: dict, dyn_g: list, rows: np.ndarray):
         x = np.concatenate(parts, axis=-1)                                   # (b, T_grid, F)
         src = k0[a:a + BLOCK, None] + steps[None, :]                         # (b, steps) grid window per step
         inside = (src >= 0) & (src < T)
+        if plan["cutoff"] is not None:                                       # window end <= typical harvest - cutoff
+            inside &= plan["start"] + (src + 1) * wd <= last[a:a + BLOCK, None]
         out = np.take_along_axis(x, np.clip(src, 0, T - 1)[..., None], axis=1)
         out[~inside] = np.nan
         for oc in obs_cols:
