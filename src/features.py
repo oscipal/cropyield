@@ -19,6 +19,8 @@ A feature list is a list of group specs, each `group` or `group:argument` (in YA
     crop, country           one-hot (categories of the whole dataset, so train / val / test agree)
     cyz                     CY-Bench region model's year score of the field-year (scripts/cybench/18_field_region_z.py),
                             from the pretraining of the split's CV fold; CV splits <scope>/cv<year>/all only
+    prevcrop                one-hot previous crop on the same physical field (all zeros = unknown)
+    sowing                  sowing day on the cube's day axis
 
 Dynamic features have one value per time step of the grid, static ones one per pixel.
 """
@@ -116,6 +118,17 @@ GROUP_DOCS = {
             "Defined per CV fold, so only for splits <scope>/cv<year>/all (other splits: an error; no split: "
             "missing). Field-years without full ERA5-Land weather (1 Swiss field-year of 2025) are missing. "
             "Weak or negative in Brazil (docs/cybench_field_region_z.md)."),
+    "prevcrop": ("`<work_dir>/fields.parquet` physical_field + sowing / harvest dates of `seasons()` (cached in "
+                 "`<work>/lstm/prev_crop.parquet`)",
+                 "One-hot previous crop: the crop harvested last on the same physical field before this sowing "
+                 "(at most 400 days before; double crops within one year count); all zeros = unknown.",
+                 "Known only where the same physical field has a yield map of its previous crop (about half of "
+                 "the field-years; Uruguay and Switzerland almost never). Allowed in the target scenario (the "
+                 "user knows the previous crop of a new field)."),
+    "sowing": ("`seasons()` (raw metadata seeding dates, src/season.py)",
+               "Sowing day on the cube's day axis (day 0 = 1 January of the year before harvest).",
+               "Uruguay's dates are estimated (one day per year); 16 German and 19 Swiss field-years use a fixed "
+               "290 / 333 days before harvest."),
     "crop": ("`meta.parquet`", "One-hot crop over all crops in the dataset.",
              "Swiss winter_cereal is barley and triticale together (per the dataset README)."),
     "country": ("`meta.parquet`", "One-hot country over all countries in the dataset.",
@@ -135,7 +148,7 @@ TERRAIN_DOCS = {"elevation": "height above sea level", "rel_elevation": "height 
                 "curvature": "convex (crest, +) / concave (hollow, -), minus the Laplacian"}
 CATEGORICAL = ("crop", "country")
 DYNAMIC_GROUPS = ("s2", "indices", "observed", "lai", "weather", "era5land")
-STATIC_GROUPS = ("terrain", "soil", "coords", "latlon", "cyz") + CATEGORICAL
+STATIC_GROUPS = ("terrain", "soil", "coords", "latlon", "cyz", "prevcrop", "sowing") + CATEGORICAL
 
 
 @dataclass
@@ -195,6 +208,11 @@ def resolve(features: list[str], static_names: list[str], categories: dict[str, 
             out.append(Group(g, ["lat", "lon"], ["deg N", "deg E"], False))
         elif g == "cyz":
             out.append(Group(g, ["cyz"], ["z (region-model year score)"], False))
+        elif g == "prevcrop":
+            cats = categories["crop"]
+            out.append(Group(g, [f"prevcrop={c}" for c in cats], ["one-hot"] * len(cats), False, cats))
+        elif g == "sowing":
+            out.append(Group(g, ["sow_day"], ["day (origin 1 Jan of the year before harvest)"], False))
         elif g in CATEGORICAL:
             cats = categories[g]
             out.append(Group(g, [f"{g}={c}" for c in cats], ["one-hot"] * len(cats), False, cats))

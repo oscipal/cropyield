@@ -134,6 +134,32 @@ def seasons() -> pd.DataFrame:
 
 
 @lru_cache(maxsize=1)
+def prev_crop() -> pd.Series:
+    """Previous crop of every field-year: the crop of the field-year on the same physical field (fields.parquet
+    physical_field) whose harvest is the latest one before this sowing (+ 10 days tolerance) and at most 400 days
+    before it, from the dates of seasons() (so double crops within one year count); NaN = unknown (no such
+    field-year in the data). Cached in <work_dir>/lstm/prev_crop.parquet."""
+    path = _base()["work"] / "prev_crop.parquet"
+    if path.exists():
+        return pd.read_parquet(path)["prev_crop"]
+    f = pd.read_parquet(load_paths()["work_dir"] / "fields.parquet", columns=["field", "crop", "year", "physical_field"])
+    t = seasons().join(f.set_index("field"), how="inner")
+    origin = pd.to_datetime((t["year"].astype(int) - 1).astype(str) + "-01-01")
+    t["sow"] = origin + pd.to_timedelta(t["sow_day"], unit="D")
+    t["harvest"] = origin + pd.to_timedelta(t["harvest_day"], unit="D")
+    out = pd.Series(np.nan, index=t.index, dtype=object, name="prev_crop")
+    for _, g in t.groupby("physical_field"):
+        for field, r in g.iterrows():
+            gap = (r["sow"] - g["harvest"]).dt.days
+            cand = g[(gap >= -10) & (gap <= 400) & (g.index != field)]
+            if len(cand):
+                out[field] = cand.loc[cand["harvest"].idxmax(), "crop"]
+    out.index.name = "field"
+    out.to_frame().to_parquet(path)
+    return out
+
+
+@lru_cache(maxsize=1)
 def field_lonlat() -> pd.DataFrame:
     """lat / lon (deg) of every field-year's outline centroid (`<work_dir>/field_shapes.gpkg`), for the `latlon`
     features; cached in <work_dir>/lstm/field_lonlat.parquet."""
@@ -386,6 +412,12 @@ def _static(plan: dict, rows: np.ndarray) -> np.ndarray:
             static[:, j:j + k] = ll[["lat", "lon"]].to_numpy(np.float32)[i]
         elif g.group == "cyz":
             static[:, j:j + k] = cyz(plan["split"], meta_all["field"].to_numpy()[rows])[:, None]
+        elif g.group == "prevcrop":   # one-hot, all zeros = unknown
+            v = prev_crop().reindex(meta_all["field"].to_numpy()[rows]).astype(str).to_numpy()
+            static[:, j:j + k] = (v[:, None] == np.array(g.arg)[None, :]).astype(np.float32)
+        elif g.group == "sowing":
+            static[:, j:j + k] = seasons()["sow_day"].reindex(meta_all["field"].to_numpy()[rows]).to_numpy(
+                np.float32)[:, None]
         else:  # one-hot crop / country
             v = meta_all[g.group].astype(str).to_numpy()[rows]
             static[:, j:j + k] = (v[:, None] == np.array(g.arg)[None, :]).astype(np.float32)
