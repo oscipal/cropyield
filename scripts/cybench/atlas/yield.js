@@ -95,42 +95,33 @@ const nm = e => `${e.name ? e.name + ', ' : ''}${e.id}`;
 const CARDS = [
   {t: 'Werte wie im Vorjahr', sev: 'bad', n: `${fmtN(tot('rep'))} Region-Jahre (Brasilien Mais 20 %, Italien rund 10 %)`, ex: [[ex.rep[0]], [ex.rep[1]]],
    cap: [`${nm(ex.rep[0])}, Brasilien Mais: 0,6 t/ha in 19 Jahren in Folge.`, `${nm(ex.rep[1])}, Italien Mais.`],
-   p: 'Der Wert des Vorjahres wird übernommen, wahrscheinlich weil nicht neu erhoben wurde. Für diese Jahre trägt das Label keine Information über die Saison.',
-   did: 'Behalten: Sie aus dem Training zu nehmen, machte das Modell nicht besser.'},
+   p: 'Der Wert des Vorjahres wird übernommen, wahrscheinlich weil nicht neu erhoben wurde. Für diese Jahre trägt das Label keine Information über die Saison.'},
   {t: 'Niveausprung', sev: 'bad', n: `${fmtN(tot('jump'))} Region-Jahre in Regionen mit Sprung`, ex: [[ex.jump[0]], [ex.jump[1]]],
    cap: [`${nm(ex.jump[0])}, Brasilien Mais: von 0,9 auf 0,01–0,04 t/ha.`, `${nm(ex.jump[1])}, Griechenland Weizen.`],
-   p: 'Das Niveau ändert sich plötzlich um das 1,5-Fache oder mehr und bleibt dort. Ursache sind meist neue Gemeindegrenzen, eine andere Erhebung oder eine andere Fläche als Bezug.',
-   did: 'Behalten. Seit dem Referenzmodell hat jede Region ihre eigene Trendsteigung, das fängt einen Teil davon ab.'},
+   p: 'Das Niveau ändert sich plötzlich um das 1,5-Fache oder mehr und bleibt dort. Ursache sind meist neue Gemeindegrenzen, eine andere Erhebung oder eine andere Fläche als Bezug.'},
   {t: 'Ausreißer, entfernt', sev: 'ok', n: `${fmtN(sumN('removed'))} Werte entfernt (über 20 bzw. 15 t/ha oder über dem 3-Fachen des Regionsmedians)`, ex: [[ex.removed[0]], [ex.removed[1]]],
    cap: [`${nm(ex.removed[0])}, Brasilien Mais: 0,3–0,6 t/ha, dann 11,75 t/ha.`, `${nm(ex.removed[1])}, Brasilien Weizen.`],
-   p: 'Einzelne Werte, die um ein Vielfaches über dem Üblichen liegen, oft Tippfehler oder falsche Einheiten. Werte weit unter dem Üblichen bleiben, denn das sind meist echte Ausfälle.',
-   did: 'Entfernt (×). CY-Bench selbst würde stattdessen echte Spitzenerträge über 9 bzw. 14 t/ha streichen.'},
+   p: 'Einzelne Werte, die um ein Vielfaches über dem Üblichen liegen, oft Tippfehler oder falsche Einheiten. Werte weit unter dem Üblichen bleiben, denn das sind meist echte Ausfälle.'},
   {t: 'Ein ganzes Jahr falsch', sev: 'bad', n: 'Spanien Mais 2002: 23 von 40 Regionen unter 30 % ihres üblichen Werts, meist bei etwa einem Zehntel; drei weitere Fälle außerhalb Europas', ex: [[ex.year_error[0]], [ex.year_error[1]]],
    cap: [`${nm(ex.year_error[0])}, Spanien Mais: 2002 nur 0,35 t/ha.`, `${nm(ex.year_error[1])}, Spanien Mais.`],
-   p: 'In einem Jahr liegt ein großer Teil der Regionen eines Landes um ein Vielfaches zu tief, obwohl die Saison unauffällig war und FAOSTAT einen normalen Landesertrag meldet (9,5 t/ha). Das Verhältnis von etwa 1 : 10 spricht für einen Komma- oder Einheitenfehler.',
-   did: 'Noch im Training. Das Modell folgt dem Label dort nicht (sagt etwa 0 % voraus). Vorschlag: entfernen.'},
+   p: 'In einem Jahr liegt ein großer Teil der Regionen eines Landes um ein Vielfaches zu tief, obwohl die Saison unauffällig war und FAOSTAT einen normalen Landesertrag meldet (9,5 t/ha). Das Verhältnis von etwa 1 : 10 spricht für einen Komma- oder Einheitenfehler.'},
   {t: 'Kopierte Werte', sev: 'warn', n: `${fmtN(tot('copy'))} Region-Jahre in Regionen, die eine andere kopieren`, ex: [[ex.copy[0][0], ex.copy[0][1]], [ex.copy[1][0], ex.copy[1][1]]],
    cap: [`Frankreich Mais: ${ex.copy[0][0].id} (durchgezogen) und ${ex.copy[0][1].id} (gestrichelt).`, `Dänemark Weizen: ${ex.copy[1][0].id} und ${ex.copy[1][1].id}.`],
-   p: 'Zwei Regionen haben in den meisten Jahren genau dieselben Werte. Wahrscheinlich wurde ein Wert der übergeordneten Region an beide verteilt.',
-   did: 'Behalten. Sie sind selten und betreffen vor allem kleine Gruppen.'},
+   p: 'Zwei Regionen haben in den meisten Jahren genau dieselben Werte. Wahrscheinlich wurde ein Wert der übergeordneten Region an beide verteilt.'},
   {t: 'Grobe Rundung', sev: 'warn', n: 'Argentinien Mais: 84 % auf 0,1 t/ha, 23 % auf ganze t/ha', ex: [[ex.round[0]], [ex.round[1]]],
    cap: [`${nm(ex.round[0])}, Argentinien Mais: fast nur ganze und halbe t/ha.`, `${nm(ex.round[1])}, Südafrika Mais.`],
-   p: 'Viele Ämter runden, manche auf 0,5 oder 1 t/ha. Das ist Rauschen von bis zu ±0,25 t/ha und fällt dort ins Gewicht, wo die Erträge von Jahr zu Jahr wenig schwanken.',
-   did: 'Behalten; lässt sich nicht rückgängig machen.'},
+   p: 'Viele Ämter runden, manche auf 0,5 oder 1 t/ha. Das ist Rauschen von bis zu ±0,25 t/ha und fällt dort ins Gewicht, wo die Erträge von Jahr zu Jahr wenig schwanken.'},
   {t: 'Nullen', sev: 'warn', n: `${fmtN(sumN('zeros'))} Nullwerte (Mais in Estland, Finnland, Irland und Lettland besteht nur aus Nullen)`, ex: [[ex.zeros[0]], [ex.zeros[1]]],
    cap: [`${nm(ex.zeros[0])}, Brasilien Mais: Nullen zwischen positiven Jahren.`, `${nm(ex.zeros[1])}, USA Mais.`],
-   p: 'Ertrag 0 steht oft für „nicht erhoben“ statt für einen Totalausfall. Man kann die beiden nicht unterscheiden.',
-   did: 'Nullen werden nicht verwendet (nur Ertrag > 0).'},
+   p: 'Ertrag 0 steht oft für „nicht erhoben“ statt für einen Totalausfall. Man kann die beiden nicht unterscheiden.'},
   {t: 'Kurze Reihen', sev: 'warn', n: `${fmtN(tot('short'))} Region-Jahre in Regionen mit weniger als 5 Jahren`, ex: [[ex.short[0]]],
    cap: [`${nm(ex.short[0])}, Deutschland Mais: nur wenige Jahre ab 2017.`],
-   p: 'Mit wenigen Jahren lässt sich kein Trend schätzen; jede Abweichung ist unsicher. Das Modell ist dort am schlechtesten.',
-   did: 'Behalten, der Trend wird zur Gruppe hin geschätzt (gepoolte Steigung).'},
+   p: 'Mit wenigen Jahren lässt sich kein Trend schätzen; jede Abweichung ist unsicher. Das Modell ist dort am schlechtesten.'},
 ];
 const SEVC = {bad: ['shifted', 'betrifft das Modell'], warn: ['unclear', 'begrenzt das Signal'], ok: ['aligned', 'behoben']};
 document.getElementById('gallery').innerHTML = CARDS.map(c => `<article class="card gcard">
   <div class="card-head"><h3>${c.t}</h3><span class="chip ${SEVC[c.sev][0]}">${SEVC[c.sev][1]}</span></div>
   <p class="small">${c.p}</p><p class="shiftline">${c.n}</p>
-  <div class="gex">${c.ex.map((e, i) => `<figure>${mini(e)}<figcaption class="small muted">${c.cap[i]}</figcaption></figure>`).join('')}</div>
-  <p class="cause"><b>Was wir tun:</b> ${c.did}</p></article>`).join('');
+  <div class="gex">${c.ex.map((e, i) => `<figure>${mini(e)}<figcaption class="small muted">${c.cap[i]}</figcaption></figure>`).join('')}</div></article>`).join('');
 document.getElementById('gallery-legend').innerHTML = `<div class="legend"><span><i style="background:var(--s1)"></i>Ertrag</span><span><i style="background:var(--c-yellow)"></i>gleicher Wert wie im Vorjahr</span><span><i style="background:var(--c-red)"></i>× entfernt</span><span><i style="background:var(--faint)"></i>Null</span><span><i style="background:var(--band);border:1px solid var(--line)"></i>2002–2023, verwendete Jahre</span></div>`;
 })();
