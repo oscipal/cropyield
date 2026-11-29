@@ -383,6 +383,13 @@ def cyz(split: str | None, field: np.ndarray) -> np.ndarray:
 
 
 @lru_cache(maxsize=1)
+def _district_table() -> pd.Series:
+    """`district` per field-year (scripts/cybench/20_district_level.py)."""
+    t = pd.read_parquet(load_paths()["work_dir"] / "cybench" / "district_level.parquet", columns=["field", "district"])
+    return t.set_index("field")["district"]
+
+
+@lru_cache(maxsize=1)
 def _cyz_table() -> pd.DataFrame:
     return pd.read_parquet(load_paths()["work_dir"] / "cybench" / "field_region_z.parquet", columns=["field", "fold", "cyz"])
 
@@ -415,6 +422,9 @@ def _static(plan: dict, rows: np.ndarray) -> np.ndarray:
         elif g.group == "prevcrop":   # one-hot, all zeros = unknown
             v = prev_crop().reindex(meta_all["field"].to_numpy()[rows]).astype(str).to_numpy()
             static[:, j:j + k] = (v[:, None] == np.array(g.arg)[None, :]).astype(np.float32)
+        elif g.group == "district":   # NaN = unknown (no CY-Bench unit / too few past years)
+            static[:, j:j + k] = _district_table().reindex(meta_all["field"].to_numpy()[rows]).to_numpy(
+                np.float32)[:, None]
         elif g.group == "sowing":
             static[:, j:j + k] = seasons()["sow_day"].reindex(meta_all["field"].to_numpy()[rows]).to_numpy(
                 np.float32)[:, None]

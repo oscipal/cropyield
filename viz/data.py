@@ -397,7 +397,8 @@ MODEL_FAMILIES = {
     "Cross-validation (World)": ["cv_1d_aug", "cv_1d_aug_fz", "cv_1d_aug_fz_s2", "cv_base_aug_fz",
                                  "cv_1d_aug_strong_fz", "cv_1d_aug_smanom_fz", "cv_1d_aug_fl_fz",
                                  "cv_1d_aug_latlon_fz", "cv_1d_aug_nopatchy_fz", "cv_1d_aug_rep_fz",
-                                 "cv_1d_aug_nobad_fz", "cv_1d_aug_rep_nobad_fz", "cv_1d_aug_prevsow_fz"],
+                                 "cv_1d_aug_nobad_fz", "cv_1d_aug_rep_nobad_fz", "cv_1d_aug_prevsow_fz",
+                                 "cv_1d_aug_district_fz"],
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
     "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cv_1d_aug_cyz_fz"],
@@ -492,6 +493,11 @@ VARIANT_NOTES = {
                             "field-years) + sowing day as static inputs; same seed. Result: within seed noise (test group "
                             "-0.01, val -0.05 vs cv_1d_aug_fz; DE wheat / rapeseed unchanged), BR corn worse; AR "
                             "soybean after wheat over-predicted less (13 -> 8 %). Not kept.",
+    "cv_1d_aug_district_fz": "cv_1d_aug_fz + the past yield level of the field's district vs the country (CY-Bench "
+                             "unit mean of the 5 years before the field's year / national mean; missing for UY / CH; "
+                             "scripts/cybench/20_district_level.py); same seed. Result: DE rapeseed better (test -0.02 vs -0.24, "
+                             "val 0.48 vs 0.43), DE wheat worse (test -0.06 vs 0.06, val -0.07 vs 0.11; the net "
+                             "ignores the level for wheat), world within noise, AR corn worse. Not kept.",
     "cv_1d_aug_cyz_fz": "cv_1d_aug_fz + one static input cyz: the pretrained CY-Bench region model's year score of the "
                         "field-year from its own daily inputs (fold's pretraining, no fine-tuning; "
                         "scripts/cybench/18_field_region_z.py); same seed. Result: within the seed noise of "

@@ -21,6 +21,7 @@ A feature list is a list of group specs, each `group` or `group:argument` (in YA
                             from the pretraining of the split's CV fold; CV splits <scope>/cv<year>/all only
     prevcrop                one-hot previous crop on the same physical field (all zeros = unknown)
     sowing                  sowing day on the cube's day axis
+    district                past yield level of the field's district vs the country (scripts/cybench/20_district_level.py)
 
 Dynamic features have one value per time step of the grid, static ones one per pixel.
 """
@@ -125,6 +126,12 @@ GROUP_DOCS = {
                  "Known only where the same physical field has a yield map of its previous crop (about half of "
                  "the field-years; Uruguay and Switzerland almost never). Allowed in the target scenario (the "
                  "user knows the previous crop of a new field)."),
+    "district": ("`<work_dir>/cybench/district_level.parquet` (scripts/cybench/20_district_level.py)",
+                 "log(mean CY-Bench yield of the field's admin unit over its last 5 years before the field's year / "
+                 "national mean over the same years); soybean uses the unit's maize, rapeseed / winter cereal its "
+                 "wheat. Only past statistics (allowed in the target scenario).",
+                 "Missing for Uruguay and Switzerland (no CY-Bench units). Germany: 7 units for 6 farms, so close "
+                 "to a farm identity there. CY-Bench ends 2021 (DE) / 2022 (BR) / 2023 (AR)."),
     "sowing": ("`seasons()` (raw metadata seeding dates, src/season.py)",
                "Sowing day on the cube's day axis (day 0 = 1 January of the year before harvest).",
                "Uruguay's dates are estimated (one day per year); 16 German and 19 Swiss field-years use a fixed "
@@ -148,7 +155,7 @@ TERRAIN_DOCS = {"elevation": "height above sea level", "rel_elevation": "height 
                 "curvature": "convex (crest, +) / concave (hollow, -), minus the Laplacian"}
 CATEGORICAL = ("crop", "country")
 DYNAMIC_GROUPS = ("s2", "indices", "observed", "lai", "weather", "era5land")
-STATIC_GROUPS = ("terrain", "soil", "coords", "latlon", "cyz", "prevcrop", "sowing") + CATEGORICAL
+STATIC_GROUPS = ("terrain", "soil", "coords", "latlon", "cyz", "prevcrop", "sowing", "district") + CATEGORICAL
 
 
 @dataclass
@@ -211,6 +218,8 @@ def resolve(features: list[str], static_names: list[str], categories: dict[str, 
         elif g == "prevcrop":
             cats = categories["crop"]
             out.append(Group(g, [f"prevcrop={c}" for c in cats], ["one-hot"] * len(cats), False, cats))
+        elif g == "district":
+            out.append(Group(g, ["district"], ["log ratio (district / country)"], False))
         elif g == "sowing":
             out.append(Group(g, ["sow_day"], ["day (origin 1 Jan of the year before harvest)"], False))
         elif g in CATEGORICAL:
