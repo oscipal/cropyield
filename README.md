@@ -89,7 +89,7 @@ scripts/
     02_overlap.py         CY-Bench unit per field-year, statistic coverage, year alignment -> docs/cybench_overlap.md, <work_dir>/cybench/field_adm.parquet
     03_region_vs_field.py regional statistic vs field yield: level ratio, year anomalies, vs the CV misses of a config -> docs/cybench_region_vs_field.md
     04_inputs_vs_yieldsat.py  CY-Bench NDVI / weather / calendar of the unit vs the field's S2 NDVI, ERA5-Land / ERA5 CSV, sowing / harvest dates -> docs/cybench_inputs.md
-    05_region_baselines.py    region models (trend / ridge / LSTM) on the whole world, daily inputs of src/cybench.py, LOYO 2002–2023 -> docs/cybench_baselines_world.md
+    05_region_baselines.py    region models (trend / ridge / LSTM / XGBoost and its blend with the LSTM) on the whole world, daily inputs of src/cybench.py, LOYO 2002–2023 -> docs/cybench_baselines_world.md
     06_world_checks.py        all CY-Bench countries: year alignment (+ neighbour check), usable region-years, data errors -> docs/cybench_world_checks.md
     07_data_audit.py          world data from the raw files to the Batcher: funnel, labels, input gaps / ranges, window, error by flag -> docs/cybench_data_audit.md
     08_crop_share.py          crop share of the unit vs r of the NDVI / fPAR season anomalies with the yield anomaly -> docs/cybench_crop_share.md
@@ -289,6 +289,7 @@ python -I scripts/cybench/03_region_vs_field.py --config cv_1d_aug_fz   # region
 python -I scripts/cybench/04_inputs_vs_yieldsat.py           # CY-Bench inputs vs ours -> docs/cybench_inputs.md (~2 min)
 python -I scripts/cybench/05_region_baselines.py --methods trend ridge lstm_conv_reg_full --variants c_loc d_loc   # world region models (~2 h, GPU)
 python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full_attn_uslope_ndvi250s_soil --variants c_loc   # + soil moisture / soil, FAOSTAT shifts (~40 min)
+python -I scripts/cybench/05_region_baselines.py --methods xgb_uslope_ndvi250s blend_xgb --variants c_loc   # XGBoost + 1:1 blend with the reference
 python -I scripts/cybench/06_world_checks.py                 # checks of all CY-Bench countries -> docs/cybench_world_checks.md (~1 min)
 python -I scripts/cybench/07_data_audit.py                   # data audit of the world data -> docs/cybench_data_audit.md (~15 min, GPU)
 python -I scripts/cybench/08_crop_share.py                   # crop share vs NDVI / fPAR signal -> docs/cybench_crop_share.md (~3 min)

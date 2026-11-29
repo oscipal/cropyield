@@ -7,6 +7,7 @@ visualizer or reported until the user asks.
     python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full --variants d_loc --folds 2014 \
         --members 1 --verbose                                                      # timing / loss per epoch
     python -I scripts/cybench/05_region_baselines.py --report-only                 # rewrite the doc from the preds
+    python -I scripts/cybench/05_region_baselines.py --methods xgb_uslope_ndvi250s blend_xgb --variants c_loc
     python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full --variants c_loc --seed-offset 3 \
         --tag _s1                                                                  # seed repeat (noise floor)
 
@@ -113,6 +114,14 @@ LSTM runs (method names):
                         normalised to mean 1 within each group (no group gets heavier; user 2026-11-14: no extra
                         Europe weight yet), times the group weight
     lstm_conv_reg_3v    + early stopping on three val years (the next three, cyclic; all left out of training)
+Tree model and blend (user 2026-11-27: a second, different model next to the LSTM, averaged):
+    xgb_uslope_ndvi250s XGBoost (XGB), one model for all groups, on the ridge features of the variant (30-day means,
+                        cumulative GDD, location) with the 250 m NDVI (static mask) and crop / country one-hot;
+                        target and trend as the reference (unit slopes); loss weight 1 / sqrt(group size) as the
+                        LSTM; early stopping on the val year; MEMBERS seeds (row / column subsampling) averaged
+    blend_xgb           mean of xgb_uslope_ndvi250s and the reference REF_RUN (fixed 1:1, nothing fitted) ->
+                        blend_xgb_<variant>.parquet; compare it also with REF_RUN_6m (6 LSTM members), since the
+                        blend averages more models than the 3-member reference
 Outputs: <work_dir>/cybench/baselines_world/<method>_<variant>.parquet (role, fold, series, crop, country, adm_id,
 year, obs, trend, pred), docs/cybench_baselines_world.md (val and test side by side).
 """
@@ -207,6 +216,9 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "tf_conv_reg_full_wu": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True,
                                      "lr": 3e-4, "warmup": 1}}
 TF = {"dim": 64, "heads": 4, "layers": 2}
+TREE_RUNS = {"xgb_uslope_ndvi250s": {"val_years": 1, "unit_slope": True, "ndvi250": "static"}}
+XGB = {"n_estimators": 5000, "learning_rate": 0.05, "max_depth": 6, "min_child_weight": 20, "subsample": 0.8,
+       "colsample_bytree": 0.5, "reg_lambda": 1.0, "early_stopping_rounds": 100}
 SOIL = ["awc", "bulk_density", "drainage_class"]
 SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
@@ -291,7 +303,8 @@ def trend(train: pd.DataFrame, rows: pd.DataFrame, unit_slope: bool = False) -> 
 
 # ---------------------------------------------------------------------------------------------------- ridge
 def bin_features(X, rows: pd.DataFrame, feats: list[str], cum, series: pd.DataFrame, loc: bool,
-                 chunk: int = 4096) -> np.ndarray:
+                 chunk: int = 4096, ndvi: np.ndarray | None = None) -> np.ndarray:
+    """ndvi: daily NDVI (series, days) in place of the cube's (the 250 m NDVI of the *_ndvi250* runs)."""
     fi = [cb.FEATURES.index(f) for f in feats if f != "ndvi_obs"]
     nb = cb.N_DAYS // BIN
     parts = []
@@ -299,6 +312,8 @@ def bin_features(X, rows: pd.DataFrame, feats: list[str], cum, series: pd.DataFr
         r = rows.iloc[a:a + chunk]
         idx = r["start"].to_numpy()[:, None] + np.arange(nb * BIN)
         w = np.asarray(X[r["series"].to_numpy()[:, None], idx][..., fi], dtype=np.float32)   # (n, days, f)
+        if ndvi is not None:
+            w[..., [cb.FEATURES[i] for i in fi].index("ndvi")] = ndvi[r["series"].to_numpy()[:, None], idx]
         b = w.reshape(len(r), nb, BIN, len(fi)).mean(axis=2).reshape(len(r), -1)
         cols = [b]
         names = [cb.FEATURES[i] for i in fi]
@@ -684,6 +699,25 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------------------------------- run
+def xgb_member(Ftr, ztr, wtr, Fva, zva, wva, Fp: list, seed: int) -> list[np.ndarray]:
+    import xgboost as xgb
+    m = xgb.XGBRegressor(**XGB, tree_method="hist", device="cuda", random_state=seed)
+    m.fit(Ftr, ztr, sample_weight=wtr, eval_set=[(Fva, zva)], sample_weight_eval_set=[wva], verbose=False)
+    return [m.predict(x) for x in Fp]
+
+
+def blend(work: Path, variant: str) -> None:
+    """blend_xgb_<variant>: mean of xgb_uslope_ndvi250s_<variant> and REF_RUN on their common rows."""
+    d = work / "cybench" / "baselines_world"
+    a, b = pd.read_parquet(d / f"xgb_uslope_ndvi250s_{variant}.parquet"), pd.read_parquet(d / f"{REF_RUN}.parquet")
+    k = ["role", "fold", "series", "year"]
+    m = a.merge(b[k + ["obs", "trend", "pred"]], on=k, suffixes=("", "_ref"))
+    assert np.allclose(m["obs"], m["obs_ref"]) and np.allclose(m["trend"], m["trend_ref"]), "rows differ"
+    m["pred"] = (m["pred"] + m["pred_ref"]) / 2
+    m[a.columns].to_parquet(d / f"blend_xgb_{variant}.parquet", index=False)
+    print(f"wrote blend_xgb_{variant}.parquet ({len(m)} of {len(a)} / {len(b)} rows)", flush=True)
+
+
 def run(args, work: Path) -> None:
     fao = any(LSTM_RUNS.get(m, {}).get("fao_shift") for m in args.methods)
     if fao and len(args.methods) > 1:
@@ -697,7 +731,7 @@ def run(args, work: Path) -> None:
     jobs = []
     if "trend" in args.methods:
         jobs.append(("trend", "none"))
-    for m in ("ridge", *LSTM_RUNS):
+    for m in ("ridge", *TREE_RUNS, *LSTM_RUNS):
         if m in args.methods:
             jobs += [(m, v) for v in args.variants]
     for method, variant in jobs:
@@ -707,12 +741,15 @@ def run(args, work: Path) -> None:
             continue
         t0 = time.time()
         feats, cum, loc = VARIANTS.get(variant, (None, None, False))
-        F = bin_features(X, rows, feats, cum, series, loc) if method == "ridge" else None
-        opts = LSTM_RUNS.get(method, {"val_years": 1})
+        opts = LSTM_RUNS.get(method) or TREE_RUNS.get(method) or {"val_years": 1}
+        n250 = ndvi250_daily(X, series, work, opts["ndvi250"]) if opts.get("ndvi250") else None
+        F = (bin_features(X, rows, feats, cum, series, loc, ndvi=None if n250 is None else n250[0])
+             if method == "ridge" or method in TREE_RUNS else None)
+        if method in TREE_RUNS:   # one model for all groups: crop / country one-hot as columns
+            F = np.concatenate([F, pd.get_dummies(rows[["crop", "country"]]).to_numpy(np.float32)], axis=1)
         share = (rows.groupby("series")["share"].first().reindex(range(len(series)))
                  .fillna(rows["share"].median()).to_numpy() if opts.get("share_input") else None)
         env = ndvi_envelope(X, work) if opts.get("ndvi_env") else None
-        n250 = ndvi250_daily(X, series, work, opts["ndvi250"]) if opts.get("ndvi250") else None
         soil = opts.get("soil")
         B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env,
                      ndvi_obs=n250, extra_dyn=soil_daily(series, work) if soil else None,
@@ -762,6 +799,15 @@ def run(args, work: Path) -> None:
                         if md.any():
                             preds[role][md] = ridge_fit_predict(F[tr.index[mt]], ztr[mt], tr["year"].to_numpy()[mt],
                                                                 F[d.index[md]])
+            elif method in TREE_RUNS:
+                va = rows[rows["year"].isin(Vs) & rows["group"].isin(seen)]
+                zva = (va["yield"].to_numpy() - tfun(tr, va)) / scale(va)
+                gw = [1.0 / np.sqrt(d["group"].map(d["group"].value_counts()).to_numpy()) for d in (tr, va)]
+                ens = [xgb_member(F[tr.index], ztr, gw[0] / gw[0].mean(), F[va.index], zva, gw[1] / gw[1].mean(),
+                                  [F[parts["test"].index], F[parts["val"].index]], seed)
+                       for seed in range(args.seed_offset, args.seed_offset + args.members)]
+                preds["test"] = np.mean([e[0] for e in ens], axis=0)
+                preds["val"] = np.mean([e[1] for e in ens], axis=0)
             elif method in LSTM_RUNS:
                 va = rows[rows["year"].isin(Vs) & rows["group"].isin(seen)]   # early stopping on all val years
                 zva = (va["yield"].to_numpy() - tfun(tr, va)) / scale(va)
@@ -804,6 +850,9 @@ def run(args, work: Path) -> None:
         print(f"wrote {dst.name} ({time.time() - t0:.0f} s)", flush=True)
         del B
         torch.cuda.empty_cache()
+    if "blend_xgb" in args.methods:
+        for v in args.variants:
+            blend(work, v)
 
 
 # ---------------------------------------------------------------------------------------------------- report
@@ -828,7 +877,7 @@ def report_world(work: Path, out_md: Path) -> None:
     if not runs:
         print("no predictions yet")
         return
-    order = ["trend_none"] + [f"{m}_{v}" for m in ("ridge", *LSTM_RUNS) for v in VARIANTS]
+    order = ["trend_none"] + [f"{m}_{v}" for m in ("ridge", *LSTM_RUNS, *TREE_RUNS, "blend_xgb") for v in VARIANTS]
     names = [n for n in order if n in runs] + sorted(set(runs) - set(order))
     tabs, sec = {}, []
     for n in names:
