@@ -91,6 +91,9 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope_nogw   no group weights (user 2026-11-23: "everything in as is"): every
                         region-year weighs the same in the loss, so the big groups (BR maize, US) dominate; the val
                         loss is the plain mean over the val region-years alike. Labels cleaned and shifted as before
+    lstm_conv_reg_full_nogw  the same on the first world model lstm_conv_reg_full (user 2026-11-25: "as if it were the
+                        first thing we tried, with the settings from the start"): no attention, group trend slopes,
+                        CY-Bench NDVI, no group weights
     tf_conv_reg_full    as lstm_conv_reg_full_attn, but a transformer encoder replaces the LSTM (full temporal
                         attention between the 102 conv steps): static inputs joined to every step, linear projection
                         to TF["dim"], learned position embedding per step, TF["layers"] pre-norm encoder layers
@@ -188,6 +191,7 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
                                                          "unit_slope": True, "ndvi250": "static"},
              "lstm_conv_reg_full_attn_uslope_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                      "group_weight": False},
+             "lstm_conv_reg_full_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "group_weight": False},
              "tf_conv_reg_full": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True},
              "tf_conv_reg_full_wu": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True,
                                      "lr": 3e-4, "warmup": 1}}
