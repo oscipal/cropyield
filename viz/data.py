@@ -402,6 +402,7 @@ MODEL_FAMILIES = {
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
     "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cv_1d_aug_cyz_fz"],
+    "Tabular field models (CV)": ["cv_tab_tabpfn", "cv_tab_xgb", "cv_tab_blend"],
 }
 
 
@@ -444,6 +445,11 @@ FAMILY_NOTES = {
                                  "CY-Bench without the test and val years, then fine-tuned, vs the same network from "
                                  "scratch (field-level model: no yield maps on the Predictions page); and the pixel LSTM "
                                  "cv_1d_aug_fz with the pretrained model's year score as an extra input.",
+    "Tabular field models (CV)": "One row per field-year: the field means of cv_1d_aug_fz's inputs (S2 bands + "
+                                 "indices per 30-day step, observed share, crop / country), scripts/LSTM/25_tabular.py; "
+                                 "TabPFN v2 (tabular foundation model, in-context) and XGBoost, 5 seeds, all 6 CV folds; "
+                                 "and the 1:1 blend of TabPFN with cv_1d_aug_fz (field-level models: no yield maps on "
+                                 "the Predictions page).",
     "Field image": "Predicts the whole yield map of a field in one pass (temporal encoder per pixel, then a 2D U-Net "
                    "over the field). Screened on 4 splits; not better than the patch LSTM, so not pursued.",
 }
@@ -498,6 +504,10 @@ VARIANT_NOTES = {
                              "scripts/cybench/20_district_level.py); same seed. Result: DE rapeseed better (test -0.02 vs -0.24, "
                              "val 0.48 vs 0.43), DE wheat worse (test -0.06 vs 0.06, val -0.07 vs 0.11; the net "
                              "ignores the level for wheat), world within noise, AR corn worse. Not kept.",
+    "cv_tab_tabpfn": "TabPFN v2 regressor on the field-mean table, fitted on the fold's training field-years, "
+                     "target z per country x crop; no tuning, val unused.",
+    "cv_tab_xgb": "XGBoost on the same table, fixed hyperparameters (depth 4, lr 0.02), early stopping on the val year.",
+    "cv_tab_blend": "Mean of the field predictions of cv_1d_aug_fz and cv_tab_tabpfn (fixed 1:1).",
     "cv_1d_aug_cyz_fz": "cv_1d_aug_fz + one static input cyz: the pretrained CY-Bench region model's year score of the "
                         "field-year from its own daily inputs (fold's pretraining, no fine-tuning; "
                         "scripts/cybench/18_field_region_z.py); same seed. Result: within the seed noise of "
