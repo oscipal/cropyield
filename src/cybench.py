@@ -33,7 +33,8 @@ DAY_FIRST, DAY_LAST = 210, 720
 N_DAYS = DAY_LAST - DAY_FIRST
 ORIGIN = pd.Timestamp("2001-01-01")       # first day of the CY-Bench inputs
 LAST_INPUT = pd.Timestamp("2023-12-31")
-TBASE = {"maize": 10.0, "wheat": 0.0}     # as src/features.py (corn / soybean 10, cereals / rapeseed 0)
+TBASE = {"maize": 10.0, "wheat": 0.0,     # as src/features.py (corn / soybean 10, cereals / rapeseed 0); the field
+         "corn": 10.0, "soybean": 10.0, "rapeseed": 0.0, "winter_cereal": 0.0}   # crops for the fine-tuning
 THEAT = 30.0
 YEAR_SHIFT = {("wheat", "AR"): 1, ("maize", "BR"): 1}   # CY-Bench harvest_year = our year + shift (AR / BR / DE)
 # shifts recommended by the FAOSTAT comparison where they differ from the world checks (docs/cybench_faostat.md;
