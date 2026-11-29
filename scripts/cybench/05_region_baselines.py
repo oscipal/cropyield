@@ -88,6 +88,14 @@ LSTM runs (method names):
     lstm_conv_reg_full_attn_uslope_ndvi250s  the same with the static crop mask (WorldCereal 2021) in every year: the
                         per-year mask switches to EUCROPMAP only in 2018 / 2022 in the EU, which shifts the NDVI in
                         exactly those years (maize CZ +0.07 in Jun-Aug of the 2018 drought; user 2026-11-24)
+    lstm_conv_reg_full_attn_uslope_ndvi250s_soil  the reference (ndvi250s) plus soil (user 2026-11-27: the region
+                        model now stands alone, so the inputs that fields lack may come in): daily GLDAS soil moisture
+                        ssm / rsm (CY-Bench soil_moisture, from 2003-02-01; earlier days and gaps filled with the
+                        series' day-of-year climatology, series without data with their group's mean; cached in
+                        region_daily_world/soil_moisture.npy) as dynamic inputs, WISE awc / bulk_density /
+                        drainage_class (CY-Bench soil.parquet, z-scored, missing = 0) as static inputs; labels with
+                        the FAOSTAT shift corrections (src/cybench.py FAO_SHIFT: maize PT +1 -> 0, wheat IN 0 -> -1;
+                        so maize PT / wheat IN are not comparable with the reference)
     lstm_conv_reg_full_attn_uslope_nogw   no group weights (user 2026-11-23: "everything in as is"): every
                         region-year weighs the same in the loss, so the big groups (BR maize, US) dominate; the val
                         loss is the plain mean over the val region-years alike. Labels cleaned and shifted as before
@@ -189,6 +197,9 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
                                                         "unit_slope": True, "ndvi250": "yearly"},
              "lstm_conv_reg_full_attn_uslope_ndvi250s": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True,
                                                          "unit_slope": True, "ndvi250": "static"},
+             "lstm_conv_reg_full_attn_uslope_ndvi250s_soil": {"conv": True, "reg": True, "val_years": 1, "full": True,
+                                                              "attn": True, "unit_slope": True, "ndvi250": "static",
+                                                              "soil": True, "fao_shift": True},
              "lstm_conv_reg_full_attn_uslope_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                      "group_weight": False},
              "lstm_conv_reg_full_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "group_weight": False},
@@ -196,6 +207,7 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "tf_conv_reg_full_wu": {"conv": True, "reg": True, "val_years": 1, "full": True, "tf": True,
                                      "lr": 3e-4, "warmup": 1}}
 TF = {"dim": 64, "heads": 4, "layers": 2}
+SOIL = ["awc", "bulk_density", "drainage_class"]
 SHARE_FULL, SHARE_FLOOR = 15.0, 0.25   # crop share (%) with full loss weight; lowest weight
 MIN_TEST_YEARS = 8    # world summaries: groups with at least this many test years
 CONV = {"channels": 32, "kernel": 7, "stride": 5}
@@ -212,9 +224,9 @@ def fmt(x, spec=".2f") -> str:
 
 
 # ---------------------------------------------------------------------------------------------------- data
-def load_data(work: Path) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
+def load_data(work: Path, fao: bool = False) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
     cyb = work / "cybench"
-    y = cb.labels(cyb, None, clean=True)
+    y = cb.labels(cyb, None, clean=True, fao=fao)
     out, pairs = cyb / "region_daily_world", sorted(set(zip(y["crop"], y["country"])))
     if not (out / "values.npy").exists():
         print(f"building {out.name}", flush=True)
@@ -384,14 +396,65 @@ def ndvi250_daily(X, series: pd.DataFrame, work: Path, mask: str) -> tuple[np.nd
     return nd, ob
 
 
+def soil_daily(series: pd.DataFrame, work: Path) -> np.ndarray:
+    """Daily soil moisture ssm / rsm per series on the cube's days (series, days, 2) float16, cached next to the
+    cube: days before the data start (2003-02-01) and gaps from the series' day-of-year climatology, series without
+    data from their group's mean series (else the mean of all)."""
+    d = work / "cybench" / "region_daily_world"
+    f = d / "soil_moisture.npy"
+    if f.exists():
+        return np.load(f)
+    print("building soil_moisture.npy", flush=True)
+    days = pd.date_range(cb.ORIGIN, cb.LAST_INPUT, freq="D")
+    doy = days.dayofyear.to_numpy().clip(max=365) - 1
+    out = np.full((len(series), len(days), 2), np.nan, np.float32)
+    missing, filled = [], 0
+    for (crop, cc), g in series.groupby(["crop", "country"]):
+        p = work / "cybench" / "soil_moisture" / f"{crop}_{cc}.parquet"
+        m = pd.read_parquet(p) if p.exists() else pd.DataFrame(columns=["adm_id", "date", "ssm", "rsm"])
+        m["date"] = pd.to_datetime(m["date"])
+        by = dict(tuple(m.groupby("adm_id")))
+        for s, a in zip(g["series"], g["adm_id"]):
+            u = by.get(a)
+            if u is None:
+                missing.append(s)
+                filled += 1
+                continue
+            v = u.groupby("date")[["ssm", "rsm"]].mean().reindex(days).to_numpy(np.float32, copy=True)
+            for k in range(2):
+                clim = pd.Series(v[:, k]).groupby(doy).mean().reindex(range(365)).interpolate(limit_direction="both")
+                v[:, k] = np.where(np.isnan(v[:, k]), clim.to_numpy()[doy], v[:, k])
+            out[s] = v
+        rest = [s for s in g["series"] if s in set(missing)]
+        known = [s for s in g["series"] if s not in set(missing)]
+        if rest and known:
+            out[rest] = out[known].mean(axis=0)
+            missing = [s for s in missing if s not in set(rest)]
+    if missing:
+        out[missing] = np.nanmean(out, axis=0)
+    np.save(f, out.astype(np.float16))
+    print(f"  soil moisture: {len(series)} series, without own data {filled}", flush=True)
+    return out.astype(np.float16)
+
+
+def soil_static(series: pd.DataFrame, work: Path) -> np.ndarray:
+    """WISE soil properties SOIL per series, z-scored over the series, missing = 0 (series, 3)."""
+    s = series.merge(pd.read_parquet(work / "cybench" / "soil.parquet").drop_duplicates(["crop", "country", "adm_id"]),
+                     on=["crop", "country", "adm_id"], how="left")[SOIL].astype(float)
+    return ((s - s.mean()) / s.std()).fillna(0.0).to_numpy(np.float32)
+
+
 class Batcher:
     """Region-year windows gathered on the GPU from the daily cube of one variant."""
 
     def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev,
                  country: bool = True, share: np.ndarray | None = None, ndvi_env: np.ndarray | None = None,
-                 ndvi_obs: tuple[np.ndarray, np.ndarray] | None = None):
+                 ndvi_obs: tuple[np.ndarray, np.ndarray] | None = None, extra_dyn: np.ndarray | None = None,
+                 extra_static: np.ndarray | None = None):
         fi = [cb.FEATURES.index(f) for f in feats]
         self.X = torch.from_numpy(np.ascontiguousarray(X[:, :, fi])).to(dev)          # float16
+        if extra_dyn is not None:   # more daily inputs after the variant's (soil moisture of the *_soil run)
+            self.X = torch.cat([self.X, torch.from_numpy(extra_dyn).to(dev)], dim=2)
         if ndvi_env is not None:   # NDVI upper envelope in place of the raw NDVI (lstm_conv_reg_full_attn_env)
             self.X[:, :, feats.index("ndvi")] = torch.from_numpy(ndvi_env).to(dev)
         if ndvi_obs is not None:   # another NDVI with its own observed flag (lstm_conv_reg_full_attn_uslope_ndvi250)
@@ -416,6 +479,8 @@ class Batcher:
             st.append(cb.location_encoding(ll[:, 0], ll[:, 1]))
         if share is not None:   # crop share per series (lstm_conv_reg_full_attn_share)
             st.append(np.sqrt(np.clip(share, 0, 100) / 100)[:, None].astype(np.float32))
+        if extra_static is not None:   # soil properties of the *_soil run
+            st.append(extra_static)
         self.S = torch.from_numpy(np.concatenate(st, axis=1)).to(dev)
         self.cum_mu = self.cum_sd = None
         if self.cum:
@@ -620,7 +685,10 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
 
 # ---------------------------------------------------------------------------------------------------- run
 def run(args, work: Path) -> None:
-    X, series, rows = load_data(work)
+    fao = any(LSTM_RUNS.get(m, {}).get("fao_shift") for m in args.methods)
+    if fao and len(args.methods) > 1:
+        raise SystemExit("a fao_shift run changes the labels: run it alone")
+    X, series, rows = load_data(work, fao=fao)
     out = work / "cybench" / "baselines_world"
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device("cuda")
@@ -645,8 +713,10 @@ def run(args, work: Path) -> None:
                  .fillna(rows["share"].median()).to_numpy() if opts.get("share_input") else None)
         env = ndvi_envelope(X, work) if opts.get("ndvi_env") else None
         n250 = ndvi250_daily(X, series, work, opts["ndvi250"]) if opts.get("ndvi250") else None
+        soil = opts.get("soil")
         B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env,
-                     ndvi_obs=n250)
+                     ndvi_obs=n250, extra_dyn=soil_daily(series, work) if soil else None,
+                     extra_static=soil_static(series, work) if soil else None)
              if method in LSTM_RUNS else None)
         tfun = functools.partial(trend, unit_slope=opts.get("unit_slope", False))
         fl = [f for f in folds(rows, opts["val_years"]) if not args.folds or f[0] in args.folds]

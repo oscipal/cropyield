@@ -288,6 +288,7 @@ python -I scripts/cybench/02_overlap.py                      # CY-Bench unit per
 python -I scripts/cybench/03_region_vs_field.py --config cv_1d_aug_fz   # region vs field year anomalies -> docs/cybench_region_vs_field.md
 python -I scripts/cybench/04_inputs_vs_yieldsat.py           # CY-Bench inputs vs ours -> docs/cybench_inputs.md (~2 min)
 python -I scripts/cybench/05_region_baselines.py --methods trend ridge lstm_conv_reg_full --variants c_loc d_loc   # world region models (~2 h, GPU)
+python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full_attn_uslope_ndvi250s_soil --variants c_loc   # + soil moisture / soil, FAOSTAT shifts (~40 min)
 python -I scripts/cybench/06_world_checks.py                 # checks of all CY-Bench countries -> docs/cybench_world_checks.md (~1 min)
 python -I scripts/cybench/07_data_audit.py                   # data audit of the world data -> docs/cybench_data_audit.md (~15 min, GPU)
 python -I scripts/cybench/08_crop_share.py                   # crop share vs NDVI / fPAR signal -> docs/cybench_crop_share.md (~3 min)

@@ -36,6 +36,9 @@ LAST_INPUT = pd.Timestamp("2023-12-31")
 TBASE = {"maize": 10.0, "wheat": 0.0}     # as src/features.py (corn / soybean 10, cereals / rapeseed 0)
 THEAT = 30.0
 YEAR_SHIFT = {("wheat", "AR"): 1, ("maize", "BR"): 1}   # CY-Bench harvest_year = our year + shift (AR / BR / DE)
+# shifts recommended by the FAOSTAT comparison where they differ from the world checks (docs/cybench_faostat.md;
+# labels(fao=True), user 2026-11-27: taken along in the next region-model run)
+FAO_SHIFT = {("maize", "PT"): 0, ("wheat", "IN"): -1}
 # label cleaning for world training (docs/cybench_world_checks.md, scripts/cybench/06_world_checks.py)
 CAP = {"maize": 20.0, "wheat": 15.0}      # t/ha
 HI_RATIO, LO_RATIO = 3.0, 0.2             # > HI_RATIO x the unit's median is removed; < LO_RATIO is kept (crop failure)
@@ -73,17 +76,19 @@ def year_shifts(cyb: Path) -> dict[tuple[str, str], int]:
     return {(c, k): int(s) for c, k, s in zip(g["crop"], g["country"], g["shift"])}
 
 
-def labels(cyb: Path, countries: set[str] | None = None, clean: bool = True) -> pd.DataFrame:
+def labels(cyb: Path, countries: set[str] | None = None, clean: bool = True, fao: bool = False) -> pd.DataFrame:
     """CY-Bench yields on our harvest-year axis: yield > 0, year = harvest_year - shift, harvest years with a full
     input window. clean: shifts of the world checks, values above CAP or above HI_RATIO x the unit's median (units
     with >= MIN_UNIT_YEARS years) removed, duplicate unit-years averaged; clean=False: the AR / BR / DE shifts only,
-    duplicates dropped (raw view, not used for training)."""
+    duplicates dropped (raw view, not used for training). fao: the FAO_SHIFT corrections on top (clean only)."""
     y = pd.read_parquet(cyb / "yield.parquet", columns=["crop", "country", "adm_id", "harvest_year", "yield"])
     y = y[y["yield"] > 0].dropna(subset=["harvest_year"])
     if countries is not None:
         y = y[y["country"].isin(countries)]
     y["harvest_year"] = y["harvest_year"].astype(int)
     shifts = year_shifts(cyb) if clean else YEAR_SHIFT
+    if clean and fao:
+        shifts = {**shifts, **FAO_SHIFT}
     y["year"] = y["harvest_year"] - [shifts.get((c, k), 0) for c, k in zip(y["crop"], y["country"])]
     if clean:
         med = y.groupby(["crop", "country", "adm_id"])["yield"].transform("median")
