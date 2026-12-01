@@ -116,6 +116,21 @@ LSTM runs (method names):
                         normalised to mean 1 within each group (no group gets heavier; user 2026-11-14: no extra
                         Europe weight yet), times the group weight
     lstm_conv_reg_3v    + early stopping on three val years (the next three, cyclic; all left out of training)
+Weighting by place instead of country (user 2026-11-30):
+    lstm_conv_reg_full_attn_uslope_ndvi250s_geo1  the reference (ndvi250s) with the loss weight 1 / sqrt(region-years
+                        of the same crop in the same 1 x 1 degree cell of the unit's centre) instead of per crop x
+                        country, and the val loss averaged over those cells (weighted by sqrt of their size) instead of
+                        over the groups: areas with many small units (BR municipalities, US counties, DE districts) no
+                        longer count more than areas with few large ones, and borders play no part. A 0.1 degree grid
+                        would give nearly every unit its own cell, i.e. the unweighted *_nogw run.
+In-season runs (user 2026-11-30, feasibility check for an in-season thesis; meant for --walk-forward):
+    lstm_conv_reg_full_attn_uslope_ndvi250s_cut<k>  the reference (ndvi250s) with every input after
+                        (typical harvest - k days) set to "no data" (standardised value 0, NDVI observed flag 0;
+                        cumulated inputs stop growing), in training and prediction, k in CUTS. Typical harvest = the
+                        median WorldCereal end of season (CY-Bench crop_calendar eos) of the crop x country, on the
+                        window's day axis; climatological, so nothing about the year's own timing leaks. cut0 = up to
+                        the harvest (the reference also sees the days after it, to 31 Dec). Report:
+                        docs/cybench_inseason.md (walk-forward, each group's last WF_LAST test years).
 Tree model and blend (user 2026-11-27: a second, different model next to the LSTM, averaged):
     xgb_uslope_ndvi250s XGBoost (XGB), one model for all groups, on the ridge features of the variant (30-day means,
                         cumulative GDD, location) with the 250 m NDVI (static mask) and crop / country one-hot;
@@ -217,6 +232,9 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_full_attn_uslope_ndvi250s_soil": {"conv": True, "reg": True, "val_years": 1, "full": True,
                                                               "attn": True, "unit_slope": True, "ndvi250": "static",
                                                               "soil": True, "fao_shift": True},
+             "lstm_conv_reg_full_attn_uslope_ndvi250s_geo1": {"conv": True, "reg": True, "val_years": 1, "full": True,
+                                                              "attn": True, "unit_slope": True, "ndvi250": "static",
+                                                              "geo_weight": 1.0},
              "lstm_conv_reg_full_attn_uslope_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "attn": True, "unit_slope": True,
                                                      "group_weight": False},
              "lstm_conv_reg_full_nogw": {"conv": True, "reg": True, "val_years": 1, "full": True, "group_weight": False},
@@ -634,7 +652,8 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
     scaler = torch.amp.GradScaler()
     ts, tt = (torch.from_numpy(tr[c].to_numpy()).to(dev) for c in ("series", "start"))
     tz = torch.from_numpy(ztr.astype(np.float32)).to(dev)
-    gcode = tr["group"].astype("category").cat.codes.to_numpy()
+    wk = "wkey" if "wkey" in tr else "group"   # balancing unit: crop x country, or crop x grid cell (*_geo*)
+    gcode = tr[wk].astype("category").cat.codes.to_numpy()
     full = opts.get("full", False)
     p = 1.0 / np.bincount(gcode)[gcode]
     p /= p.sum()
@@ -659,7 +678,7 @@ def lstm_member(B: Batcher, tr: pd.DataFrame, ztr: np.ndarray, va: pd.DataFrame,
                     attn_out.append(model.last_attn.cpu().numpy())
         return np.concatenate(out) if out else np.zeros(0)
 
-    vg = va["group"].to_numpy()
+    vg = va[wk].to_numpy()
     best, best_state, bad = np.inf, None, 0
     tl = []
     for ep in range(HP["max_epochs"]):
@@ -784,6 +803,13 @@ def run(args, work: Path) -> None:
                      extra_static=soil_static(series, work) if soil else None)
              if method in LSTM_RUNS else None)
         tfun = functools.partial(trend, unit_slope=opts.get("unit_slope", False))
+        rows = rows.drop(columns="wkey", errors="ignore")
+        if opts.get("geo_weight"):   # balancing key crop x grid cell of the unit's centre (*_geo runs)
+            deg = opts["geo_weight"]
+            ll = series.set_index("series")[["lat", "lon"]].reindex(rows["series"]).to_numpy()
+            rows["wkey"] = (rows["crop"] + " " + np.floor(ll[:, 0] / deg).astype(int).astype(str) + " "
+                            + np.floor(ll[:, 1] / deg).astype(int).astype(str))
+            print(f"  geo weight: {rows['wkey'].nunique()} crop x {deg:g} degree cells", flush=True)
         fl = [f for f in folds(rows, opts["val_years"], args.walk_forward) if not args.folds or f[0] in args.folds]
         # finished folds are saved after each fold (<dst>.partial.parquet) and skipped on a restart
         part = dst.with_suffix(".partial.parquet")

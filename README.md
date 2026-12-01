@@ -326,6 +326,7 @@ python -I scripts/cybench/05_region_baselines.py --methods trend ridge lstm_conv
 python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full_attn_uslope_ndvi250s_soil --variants c_loc   # + soil moisture / soil, FAOSTAT shifts (~40 min)
 python -I scripts/cybench/05_region_baselines.py --methods xgb_uslope_ndvi250s blend_xgb --variants c_loc   # XGBoost + 1:1 blend with the reference
 python -I scripts/cybench/05_region_baselines.py --methods trend lstm_conv_reg_full_attn_uslope_ndvi250s --variants c_loc --walk-forward 8 --force   # forecast protocol (train only on the past), test 2016-2023, each group on its last 5 years -> docs/cybench_walk_forward.md (~25 min)
+python -I scripts/cybench/05_region_baselines.py --methods lstm_conv_reg_full_attn_uslope_ndvi250s_geo1 --variants c_loc   # loss weight per crop x 1 degree cell = region reference since 2026-12-01 (~40 min)
 python -I scripts/cybench/06_world_checks.py                 # checks of all CY-Bench countries -> docs/cybench_world_checks.md (~1 min)
 python -I scripts/cybench/07_data_audit.py                   # data audit of the world data -> docs/cybench_data_audit.md (~15 min, GPU)
 python -I scripts/cybench/08_crop_share.py                   # crop share vs NDVI / fPAR signal -> docs/cybench_crop_share.md (~3 min)
