@@ -402,7 +402,9 @@ MODEL_FAMILIES = {
                                  "cv_1d_aug_cut30_fz"],
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
-    "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cv_1d_aug_cyz_fz"],
+    "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cyftpx_pre", "cyftpx_scratch",
+                                  "cv_1d_aug_cyz_fz"]
+    + [f"cyftpx_{i}_f{p}_d{d}" for p in (10, 25, 50) for d in range(3) for i in ("pre", "scratch")],
     "Tabular field models (CV)": ["cv_tab_tabpfn", "cv_tab_xgb", "cv_tab_blend"],
 }
 
@@ -507,6 +509,13 @@ VARIANT_NOTES = {
                  "0.32; val 0.01 vs 0.35 / 0.39. Not kept.",
     "cyft_scratch": "The same field-level network and inputs from a random start, lr 1e-3 (the scratch baseline of "
                     "cyft_pre).",
+    "cyftpx_pre": "Pixel-level fine-tuning (scripts/cybench/23_finetune_pixel.py): the pretrained region model "
+                  "trained on pixel yields with each pixel's own daily S2 NDVI (200 sampled pixels per field-year) + "
+                  "the field's weather, all weights, lr 3e-4; field = mean of its pixels' predictions. Test median group "
+                  "R² 0.26 (val 0.34) vs scratch -0.01 (0.26), field-level cyft_pre 0.08 (0.35), cv_1d_aug_fz 0.32 "
+                  "(0.39); pre vs scratch paired test +0.01, val +0.13, cell R² equal. Not kept.",
+    "cyftpx_scratch": "The same pixel-level network and inputs from a random start, lr 1e-3 (the scratch baseline of "
+                      "cyftpx_pre).",
     "cv_1d_aug_prevsow_fz": "cv_1d_aug_fz + previous crop (one-hot, unknown = all zeros; known for ~40 % of the "
                             "field-years) + sowing day as static inputs; same seed. Result: within seed noise (test group "
                             "-0.01, val -0.05 vs cv_1d_aug_fz; DE wheat / rapeseed unchanged), BR corn worse; AR "
