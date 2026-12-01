@@ -497,9 +497,11 @@ VARIANT_NOTES = {
                              "-0.26 vs 0.11); DE rapeseed test 0.29 vs -0.24 but val equal (0.43). Not kept.",
     "cv_1d_aug_cut60_fz": "In-season forecast: cv_1d_aug_fz with the inputs ending 60 days before the typical "
                           "harvest of the country x crop (30-day windows: last window ends 60-90 days before; German "
-                          "wheat ~late May). Running.",
+                          "wheat ~late May). Median group R² test 0.06 / val 0.19 vs 0.32 / 0.39 at full season; "
+                          "soybean collapses (UY 0.58 -> -0.16), corn keeps its score, German wheat flat (~0.1).",
     "cv_1d_aug_cut30_fz": "In-season forecast: as cv_1d_aug_cut60_fz but 30 days before the typical harvest (German "
-                          "wheat ~late June). Running.",
+                          "wheat ~late June). Median group R² test 0.40 / val 0.29 vs 0.32 / 0.39 at full season "
+                          "(paired -0.03 / -0.07): most of the full-season score remains.",
     "cyft_head": "The pretrained region model frozen except the head's final linear layer, trained on the fields "
                  "(lr 1e-3; as Bueechi et al. 2025). Test median group R² -0.01 vs cyft_pre 0.08 and cv_1d_aug_fz "
                  "0.32; val 0.01 vs 0.35 / 0.39. Not kept.",
