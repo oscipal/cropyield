@@ -190,6 +190,7 @@ HP = {"hidden": 64, "layers": 1, "head": 64, "dropout": 0.2, "lr": 1e-3, "wd": 1
       "epoch_samples": 32768, "max_epochs": 40, "patience": 6}
 ALPHAS = [0.1, 1, 10, 100, 1000, 10000]
 VERBOSE = False
+CUTS = (0, 30, 60, 90)   # in-season runs: days before the typical harvest (user 2026-11-30)
 LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv": {"conv": True, "reg": False, "val_years": 1},
              "lstm_conv_reg": {"conv": True, "reg": True, "val_years": 1},
@@ -232,6 +233,10 @@ LSTM_RUNS = {"lstm": {"conv": False, "reg": False, "val_years": 1},
              "lstm_conv_reg_full_attn_uslope_ndvi250s_soil": {"conv": True, "reg": True, "val_years": 1, "full": True,
                                                               "attn": True, "unit_slope": True, "ndvi250": "static",
                                                               "soil": True, "fao_shift": True},
+             **{f"lstm_conv_reg_full_attn_uslope_ndvi250s_cut{k}": {"conv": True, "reg": True, "val_years": 1,
+                                                                    "full": True, "attn": True, "unit_slope": True,
+                                                                    "ndvi250": "static", "cut": k}
+                for k in CUTS},
              "lstm_conv_reg_full_attn_uslope_ndvi250s_geo1": {"conv": True, "reg": True, "val_years": 1, "full": True,
                                                               "attn": True, "unit_slope": True, "ndvi250": "static",
                                                               "geo_weight": 1.0},
@@ -489,10 +494,26 @@ def soil_static(series: pd.DataFrame, work: Path) -> np.ndarray:
     return ((s - s.mean()) / s.std()).fillna(0.0).to_numpy(np.float32)
 
 
+def cut_days(series: pd.DataFrame, work: Path, k: int) -> np.ndarray:
+    """Per series: last window day with inputs = median end of season (CY-Bench crop_calendar eos, day of year of the
+    harvest year) of its crop x country on the window's day axis, minus k; groups without a calendar take their
+    crop's median."""
+    cal = pd.read_parquet(work / "cybench" / "crop_calendar.parquet").drop_duplicates(["crop", "country", "adm_id"])
+    cal["day"] = 365 + np.round(cal["eos"]) - 2 - cb.DAY_FIRST   # 1 Jan Y + eos - 1 minus the window start
+    g = cal.groupby(["crop", "country"])["day"].median()
+    d = pd.Series([g.get((c, k_), np.nan) for c, k_ in zip(series["crop"], series["country"])], index=series.index)
+    miss = d.isna()
+    if miss.any():
+        d[miss] = series.loc[miss, "crop"].map(cal.groupby("crop")["day"].median())
+        print(f"  cut: {series.loc[miss, ['crop', 'country']].drop_duplicates().shape[0]} groups without a crop "
+              "calendar take their crop's median", flush=True)
+    return np.clip(d.to_numpy() - k, 0, cb.N_DAYS - 1)
+
+
 class Batcher:
     """Region-year windows gathered on the GPU from the daily cube of one variant."""
 
-    def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev,
+    def __init__(self, X, series: pd.DataFrame, feats: list[str], cum, loc: bool, dev, cut: np.ndarray | None = None,
                  country: bool = True, share: np.ndarray | None = None, ndvi_env: np.ndarray | None = None,
                  ndvi_obs: tuple[np.ndarray, np.ndarray] | None = None, extra_dyn: np.ndarray | None = None,
                  extra_static: np.ndarray | None = None):
@@ -509,6 +530,8 @@ class Batcher:
         self.ndvi = feats.index("ndvi") if "ndvi" in feats else None
         self.flag = feats.index("ndvi_obs") if "ndvi_obs" in feats else None
         self.days = torch.arange(cb.N_DAYS, device=dev)
+        # in-season runs: last window day with inputs per series (later days = no data)
+        self.cut = None if cut is None else torch.from_numpy(cut.astype(np.int64)).to(dev)
         self.dev = dev
         sample = self.X[:, ::7].float()
         self.mu = sample.mean(dim=(0, 1))
@@ -546,11 +569,15 @@ class Batcher:
         return self.n_dyn + self.S.shape[1]
 
     def __call__(self, s: torch.Tensor, t: torch.Tensor, aug: bool = False):
+        limit = None if self.cut is None else t + self.cut[s]          # last cube day with inputs (before any shift)
         if aug:   # random shift of the window (REG["shift"] days), kept inside the input years
             t = (t + torch.randint(-REG["shift"], REG["shift"] + 1, t.shape, device=t.device)).clamp(
                 0, self.X.shape[1] - cb.N_DAYS)
         x = self._raw(s, t).float()
         z = (x - self.mu) / self.sd
+        late = None if limit is None else (t[:, None] + self.days) > limit[:, None]     # (n, days)
+        if late is not None:
+            x = x.masked_fill(late[..., None], 0.0)
         if aug:
             noise = torch.randn_like(z) * REG["noise"]
             if self.flag is not None:
@@ -560,6 +587,8 @@ class Batcher:
                 a = 1 + (torch.rand(len(s), 1, device=z.device) * 2 - 1) * REG["ndvi_scale"]
                 b = torch.randn(len(s), 1, device=z.device) * REG["ndvi_offset"]
                 z[..., self.ndvi] = z[..., self.ndvi] * a + b
+        if late is not None:   # after the augmentation, so "no data" stays exactly 0 (= flag 0, mean value)
+            z = z.masked_fill(late[..., None], 0.0)
         parts = [z]
         if self.cum:
             parts.append((x[..., self.cum].cumsum(1) - self.cum_mu) / self.cum_sd)
@@ -798,7 +827,8 @@ def run(args, work: Path) -> None:
                  .fillna(rows["share"].median()).to_numpy() if opts.get("share_input") else None)
         env = ndvi_envelope(X, work) if opts.get("ndvi_env") else None
         soil = opts.get("soil")
-        B = (Batcher(X, series, feats, cum, loc, dev, country=variant not in NO_COUNTRY, share=share, ndvi_env=env,
+        B = (Batcher(X, series, feats, cum, loc, dev,
+                     cut=cut_days(series, work, opts["cut"]) if "cut" in opts else None, country=variant not in NO_COUNTRY, share=share, ndvi_env=env,
                      ndvi_obs=n250, extra_dyn=soil_daily(series, work) if soil else None,
                      extra_static=soil_static(series, work) if soil else None)
              if method in LSTM_RUNS else None)
@@ -1087,6 +1117,84 @@ def report_walk_forward(work: Path, out_md: Path) -> None:
     print(f"wrote {out_md}")
 
 
+def report_inseason(work: Path, out_md: Path) -> None:
+    """In-season runs (*_cut<k>) under walk-forward next to the full-season reference: the walk-forward report's
+    metrics on each group's last WF_LAST test years, paired against the reference."""
+    wf = cb.region_runs(work / "cybench" / "baselines_world_wf")
+    cuts = [f"{WF_REF.replace('_c_loc', '')}_cut{k}_c_loc" for k in sorted(CUTS, reverse=True)]
+    names = [n for n in ["trend_none", WF_REF] + cuts if n in wf]
+    if not any(n in wf for n in cuts) or WF_REF not in wf:
+        print("no in-season predictions yet")
+        return
+    t0 = wf[WF_REF].query("role == 'test'")
+    last = (t0[["crop", "country", "year"]].drop_duplicates().sort_values("year")
+            .groupby(["crop", "country"]).tail(WF_LAST))
+    sets = {"Europe": lambda k: k in cb.EUROPE, "all groups": lambda k: True,
+            "ours (AR / BR / DE)": lambda k: k in {"AR", "BR", "DE"}}
+    tab, sec = {}, []
+    for n in names:
+        r = wf[n][wf[n]["role"] == "test"].merge(last, on=["crop", "country", "year"])
+        if n == "trend_none":
+            r = r.assign(pred=r["trend"])
+        g, c = cb.region_cv_tables(r)
+        tab[n] = (g.set_index(["crop", "country"]), c.set_index(["crop", "country", "year"]))
+        for (cr, cc), d in r.groupby(["crop", "country"]):
+            if d["year"].nunique() >= 2:
+                sec.append({"run": n, "crop": cr, "country": cc, **group_scores(d)})
+    sec = pd.DataFrame(sec)
+    cal = pd.read_parquet(work / "cybench" / "crop_calendar.parquet")
+    eos = cal.groupby(["crop", "country"])["eos"].median()
+    when = lambda cr, k: (pd.Timestamp("2021-01-01") + pd.Timedelta(days=int(round(eos[(cr, "DE")])) - 1 - k)
+                          ).strftime("%d %b")
+    label = {WF_REF: "full season (to 31 Dec)", "trend_none": "trend only"} | {
+        c: f"cut {k} d before harvest" for c, k in zip(cuts, sorted(CUTS, reverse=True))}
+    L = ["# CY-Bench region model: in-season forecast", "",
+         f"Generated {date.today()} by `scripts/cybench/05_region_baselines.py --walk-forward` (plan "
+         "`.claude/plans/cybench.md`; user 2026-11-30, feasibility check for an in-season thesis). The reference "
+         f"`{WF_REF}` retrained with every input after (typical harvest − k days) set to *no data*, in training "
+         "and prediction (`*_cut<k>`). Typical harvest = median WorldCereal end of season of the crop × country "
+         "(CY-Bench `crop_calendar`), the same every year. Walk-forward as `docs/cybench_walk_forward.md` (train only "
+         f"on the past, val = the year before, test years scored on each group's last {WF_LAST}); test scores only; "
+         "*paired* = median over the common groups / cells of the difference to the full-season reference, with the "
+         "number better.", "",
+         f"Germany, typical harvest: maize {when('maize', 0)}, wheat {when('wheat', 0)}; cut 30 / 60 / 90 days = "
+         f"maize {when('maize', 30)} / {when('maize', 60)} / {when('maize', 90)}, wheat {when('wheat', 30)} / "
+         f"{when('wheat', 60)} / {when('wheat', 90)}.", "",
+         "Caveats: one run (3 members) per cut; the cut is the same date every year (a late season is cut earlier "
+         "in its development); the trend part (level + slope) is known at any date, so R² does not fall to 0.", ""]
+    for lab, keep in sets.items():
+        L += [f"## {lab}", "", "| run | inputs | groups | group R² | cell R² | group rRMSE % | group R² paired | "
+              "cell R² paired |", "|---|---|---|---|---|---|---|---|"]
+        g0, c0 = tab[WF_REF]
+        for n in names:
+            g, c = tab[n]
+            g = g[[keep(k) for k in g.index.get_level_values("country")]]
+            c = c[[keep(k) for k in c.index.get_level_values("country")]]
+            pg = pc = "–"
+            if n != WF_REF:
+                pg, pc = _paired(g["r2"], g0["r2"].reindex(g.index)), _paired(c["r2"], c0["r2"].reindex(c.index))
+            L.append(f"| `{n}` | {label[n]} | {len(g)} | {fmt(g['r2'].median(), '.3f')} | {fmt(c['r2'].median(), '.3f')} | "
+                     f"{fmt(g['rrmse'].median(), '.1f')} | {pg} | {pc} |")
+        L.append("")
+    L += ["## Paper view: median over the countries of a crop, R² / NRMSE %", "",
+          "| run | inputs | maize Europe | wheat Europe | maize all | wheat all |", "|---|---|---|---|---|---|"]
+    for n in names:
+        cells = []
+        for s_ in ("Europe", "all"):
+            for cr in ("maize", "wheat"):
+                d = sec[(sec["run"] == n) & (sec["crop"] == cr)]
+                d = d[d["country"].map(sets[s_ if s_ == "Europe" else "all groups"])]
+                cells.append(f"{fmt(d['r2'].median())} / {fmt(d['nrmse'].median(), '.1f')} (n {len(d)})")
+        L.append(f"| `{n}` | {label[n]} | " + " | ".join(cells) + " |")
+    L += ["", "## Per European group and Germany: group R² over the test years", "",
+          "| group | " + " | ".join(label[n] for n in names) + " |", "|---|" + "---|" * len(names)]
+    ge = tab[WF_REF][0]
+    for k in sorted([k for k in ge.index if k[1] in cb.EUROPE], key=lambda k: (k[1] != "DE", k)):
+        L.append(f"| {k[0]} {k[1]} | " + " | ".join(fmt(tab[n][0]["r2"].get(k, np.nan)) for n in names) + " |")
+    out_md.write_text("\n".join(L) + "\n")
+    print(f"wrote {out_md}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--methods", nargs="+", default=["trend", "ridge", "lstm"])
@@ -1111,6 +1219,7 @@ def main() -> None:
         run(args, work)
     if args.walk_forward and not args.folds:
         report_walk_forward(work, REPO_ROOT / "docs" / "cybench_walk_forward.md")
+        report_inseason(work, REPO_ROOT / "docs" / "cybench_inseason.md")
     elif not args.folds:
         report_world(work, Path(args.out))
 
