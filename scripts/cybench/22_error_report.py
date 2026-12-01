@@ -6,16 +6,15 @@ yield file; trains nothing (~1 min).
     python -I scripts/cybench/22_error_report.py     # -> docs/cybench_errors.md, docs/cybench_errors.pdf,
                                                      #    docs/figures/cybench_errors/*.png
 
-Needs: <work_dir>/cybench/yield.parquet (01), shift_groups / shift_national (09), audit_units (07), crop_mask (01),
-odd_years_fao / faostat_groups / faostat_years (11), <work_dir>/faostat/fao_maize_wheat.parquet (11),
-region_daily_world/series.parquet (05). Part A = yield labels, part B = inputs.
+Needs: <work_dir>/cybench/yield.parquet (01), shift_groups / shift_national (09), audit_units (07),
+odd_years_fao / faostat_groups / faostat_years (11), <work_dir>/faostat/fao_maize_wheat.parquet (11). Yield labels only (user,
+2026-11-30: no EU marks, no input part, no FAOSTAT level section, no 0.1 t/ha column).
 Counts are on the raw file (yield as delivered, CY-Bench harvest_year), all years.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
-from datetime import date
 from pathlib import Path
 
 import matplotlib
@@ -27,6 +26,8 @@ import pandas as pd  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src import cybench as cb  # noqa: E402
 from src.config import REPO_ROOT, load_paths  # noqa: E402
+
+REPORT_DATE = "28 November 2026"   # fixed (user, 2026-11-30): the date the report was written
 
 FIG = REPO_ROOT / "docs" / "figures" / "cybench_errors"
 MD = REPO_ROOT / "docs" / "cybench_errors.md"
@@ -72,7 +73,7 @@ def raw_labels(cyb: Path) -> pd.DataFrame:
 
 
 def grp(c: str, k: str) -> str:
-    return f"{c} {k}" + (" (EU)" if k in cb.EUROPE else "")
+    return f"{c} {k}"
 
 
 # ------------------------------------------------------------------------------------------------ A1 year shifts
@@ -142,11 +143,9 @@ def carried(y: pd.DataFrame) -> tuple[list[str], list[str]]:
     d["has_prev"] = d["harvest_year"] == prev["harvest_year"] + 1
     g = d[d["has_prev"]].groupby(["crop", "country"])["same"].agg(["mean", "sum", "size"])
     g = g[g["mean"] >= 0.03].sort_values("mean", ascending=False)
-    grid = d.assign(g=np.isclose(d["yield"] * 10, np.round(d["yield"] * 10))).groupby(["crop", "country"])["g"].mean()
-    rows = ["| group | region-years with a year before | same value as the year before | share | values on a 0.1 t/ha "
-            "grid |", "|---|---|---|---|---|"]
+    rows = ["| group | region-years with a year before | same value as the year before | share |", "|---|---|---|---|"]
     for (c, k), r in g.iterrows():
-        rows.append(f"| {grp(c, k)} | {int(r['size'])} | {int(r['sum'])} | {r['mean']:.1%} | {grid[(c, k)]:.0%} |")
+        rows.append(f"| {grp(c, k)} | {int(r['size'])} | {int(r['sum'])} | {r['mean']:.1%} |")
     gy = d[d["has_prev"]].groupby(["crop", "country", "harvest_year"])["same"].agg(["mean", "size"])
     gy = gy[(gy["size"] >= 10) & (gy["mean"] >= REPEAT_SHARE)]
     years = []
@@ -291,7 +290,7 @@ def duplicates(y: pd.DataFrame) -> list[str]:
     return rows
 
 
-# ------------------------------------------------------------------------------------------------ B odd years, level
+# ------------------------------------------------------------------------------------------------ A8 odd years
 def odd_years(cyb: Path, work: Path) -> list[str]:
     o = pd.read_parquet(cyb / "odd_years_fao.parquet")
     o = o[o["verdict"] == "likely data error"]
@@ -321,37 +320,6 @@ def odd_years(cyb: Path, work: Path) -> list[str]:
     return rows
 
 
-def level(cyb: Path) -> list[str]:
-    g = pd.read_parquet(cyb / "faostat_groups.parquet")
-    y = pd.read_parquet(cyb / "faostat_years.parquet")
-    w = g[g["weighted"].astype(bool)][["crop", "country"]]
-    med = y.merge(w, on=["crop", "country"]).groupby(["crop", "country"])["diff"].median()
-    med = med[med.abs() > 0.15].sort_values()
-    rows = ["| group | median CY-Bench / FAOSTAT − 1 (national, production-weighted) |", "|---|---|"]
-    for (c, k), v in med.items():
-        rows.append(f"| {grp(c, k)} | {v:+.0%} |")
-    return rows
-
-
-def inputs(y: pd.DataFrame, cyb: Path) -> list[str]:
-    m = pd.read_parquet(cyb / "crop_mask.parquet").drop_duplicates(["crop", "country", "adm_id"])
-    yrs = cb.years_with_inputs()
-    lab = y[(y["yield"] > 0) & y["harvest_year"].between(yrs.start, yrs.stop - 1)]
-    lab = lab.drop_duplicates(["crop", "country", "adm_id"])[["crop", "country", "adm_id"]]
-    s = pd.read_parquet(cyb / "region_daily_world" / "series.parquet")
-    lab = lab.merge(m, on=["crop", "country", "adm_id"], how="left").merge(
-        s[["crop", "country", "adm_id"]].assign(inp=True), on=["crop", "country", "adm_id"], how="left")
-    g = lab.groupby(["crop", "country"]).agg(units=("adm_id", "size"),
-                                             area0=("crop_area", lambda v: int((v == 0).sum())),
-                                             no_input=("inp", lambda v: int(v.isna().sum())))
-    g = g[(g["area0"] > 0) | (g["no_input"] > 0)].sort_values("area0", ascending=False)
-    rows = [f"| group | regions with yields {yrs.start}–{yrs.stop - 1} | crop mask area = 0 km² | "
-            "no weather / NDVI / location |", "|---|---|---|---|"]
-    for (c, k), r in g.iterrows():
-        rows.append(f"| {grp(c, k)} | {r.units} | {r.area0} | {r.no_input} |")
-    return rows
-
-
 # ------------------------------------------------------------------------------------------------ document
 def main() -> None:
     work = load_paths()["work_dir"]
@@ -360,20 +328,19 @@ def main() -> None:
     y = raw_labels(cyb)
     shift_rows, _ = year_shifts(cyb, work)
     carried_rows, carried_years = carried(y)
-    L = ["---", "title: \"CY-Bench v1.10: observations from data checks\"", f"date: \"{date.today():%d %B %Y}\"",
+    L = ["---", "title: \"CY-Bench v1.10: observations from data checks\"", f"date: \"{REPORT_DATE}\"",
          "geometry: margin=2cm", "fontsize: 10pt", "header-includes:", "  - \\usepackage{float}",
          "  - \\floatplacement{figure}{H}", "---", "",
          "This document lists observations from checks of the CY-Bench v1.10 data (Zenodo). Each section describes "
          "one observation, the crop × country groups in which it occurs, and an example. Counts refer to the yield "
          "file as delivered (`harvest_year` as stored), all years, unless stated otherwise. Country codes as in "
-         "CY-Bench; (EU) marks member states of the European Union.", "",
+         "CY-Bench.", "",
          "Checks: year alignment against six season indicators per region (NDVI peak and mean, rain, climatic water "
          "balance, mean maximum temperature, days > 30 °C) and against FAOSTAT national yields; per-region label "
          "checks (zeros, repeats, identical series, ratios to the region's median, duplicates); the preparation "
          "code in github.com/WUR-AI/AgML-CY-Bench (`data_preparation`). Scripts: "
          "`scripts/cybench/06_world_checks.py`, `07_data_audit.py`, `09_year_shifts.py`, `10_odd_years.py`, "
          "`11_faostat.py`, `22_error_report.py`.", "",
-         "# Part A: yield labels", "",
          "## A1. Harvest year offset by one year", "",
          "For each group the year-to-year changes of the yields were compared with the season ending in the stored "
          "`harvest_year`, one year earlier and one year later: per region with the six season indicators, and "
@@ -388,8 +355,7 @@ def main() -> None:
          "Rows with yield = 0 t/ha. In four groups all rows are 0.", "", "**Where:**", ""] + zeros(y) + ["",
          f"![Rows with yield = 0 per group.]({fig_path('zeros')})", "",
          "## A3. Same value as in the year before", "",
-         "Regions whose yield in a year is identical (to all stored digits) to their yield in the year before. The "
-         "last column gives the share of all values of the group that are multiples of 0.1 t/ha.", "",
+         "Regions whose yield in a year is identical (to all stored digits) to their yield in the year before.", "",
          "**Where** (groups with ≥ 3 %):", ""] + carried_rows + ["",
          f"Group-years (≥ 10 regions) in which ≥ {REPEAT_SHARE:.0%} of the regions have the same value as in the "
          "year before:", ""] + [f"- {s}" for s in carried_years] + ["",
@@ -415,20 +381,7 @@ def main() -> None:
          "Years in which the CY-Bench national yield (aggregated from the regions) deviates strongly from its trend, "
          "the six season indicators do not show the deviation, and FAOSTAT's anomaly differs in sign or is less than "
          "half as large.", "", "**Where:**", ""] + odd_years(cyb, work) + ["",
-         f"![CY-Bench national yield and FAOSTAT; the year is shaded.]({fig_path('odd_years')})", "",
-         "## A9. National level differs from FAOSTAT", "",
-         "Groups whose production-weighted national yield differs from FAOSTAT's by more than 15 % (median over the "
-         "years).", "", "**Where:**", ""] + level(cyb) + ["",
-         "# Part B: inputs", "",
-         "## B1. Crop mask area 0 and regions without inputs", "",
-         "Regions with yields whose `crop_area` in the crop mask file is 0 km² (as stored, rounded), and regions with "
-         "yields that are missing from the weather, NDVI or location files.", "",
-         "**Where** (groups with any):", ""] + inputs(y, cyb) + ["",
-         "## B2. NDVI compositing and dating", "",
-         "- The 8-day MOD09CMG composites are built with the octvi package, which selects per pixel the observation "
-         "with the best QA rank. In octvi the MOD09 cloud-state bits (0–1) and the cloud-adjacent bit are commented "
-         "out; the internal cloud algorithm flag is used.",
-         "- Each composite (days d … d + 7) is stored with date d.", ""]
+         f"![CY-Bench national yield and FAOSTAT; the year is shaded.]({fig_path('odd_years')})", ""]
     MD.write_text("\n".join(L) + "\n")
     print(f"wrote {MD}")
     pdf = MD.with_suffix(".pdf")
