@@ -907,8 +907,11 @@ def run(args, work: Path) -> None:
 group_scores = cb.region_scores   # shared with the visualizer (viz/data.py)
 
 
-REF_RUN = "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc"   # reference for the paired differences (user
-# 2026-11-25; before: lstm_conv_reg_full_attn_uslope_c_loc from 2026-11-16, lstm_conv_reg_full_c_loc)
+REF_RUN = "lstm_conv_reg_full_attn_uslope_ndvi250s_geo1_c_loc"   # reference for the paired differences (user
+# 2026-12-01; before: lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc from 2026-11-25,
+# lstm_conv_reg_full_attn_uslope_c_loc from 2026-11-16, lstm_conv_reg_full_c_loc)
+WF_REF = "lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc"   # walk-forward / in-season reference: those runs were made
+# on the country-weighted reference of 2026-11-25 (no walk-forward run of REF_RUN)
 
 
 def _paired(a: pd.Series, b: pd.Series) -> str:
@@ -961,8 +964,9 @@ def report_world(work: Path, out_md: Path) -> None:
          "from the trend. The trend row shows how much of R² the trend alone gives (region level + technology slope). "
          "Noise from a seed repeat (Europe): per group |Δ group R²| median 0.02, p90 0.07; an improvement needs a paired "
          "median group R² gain clearly > 0.02, better in ≥ 2/3 of the groups, and cell R² not worse. *_6m* rows = "
-         "6-member ensembles (mean of a run and its seed repeat _s1); their *vs ref* is against the 3-member reference, "
-         f"so compare them with `{REF_RUN}_6m` (6 members of the reference).", ""]
+         "6-member ensembles (mean of a run and its seed repeat _s1); their *vs ref* is against the 3-member reference "
+         "(the 1° reference has no seed repeat, so a _6m row compares with the 3 + 3 members of the earlier "
+         "reference `lstm_conv_reg_full_attn_uslope_ndvi250s_c_loc_6m`).", ""]
     for subset in ("all years", "CV years 2018–2023"):
         for label, keep in sets.items():
             L += [f"## Test, {subset}, {label}", "",
@@ -1005,8 +1009,8 @@ def report_walk_forward(work: Path, out_md: Path) -> None:
     NRMSE over the test years, median per crop)."""
     wf = cb.region_runs(work / "cybench" / "baselines_world_wf")
     loyo = cb.region_runs(work / "cybench" / "baselines_world")
-    names = [n for n in ["trend_none", f"{REF_RUN}"] if n in wf and n in loyo] + \
-        sorted(n for n in wf if n in loyo and n not in ("trend_none", REF_RUN))
+    names = [n for n in ["trend_none", f"{WF_REF}"] if n in wf and n in loyo] + \
+        sorted(n for n in wf if n in loyo and n not in ("trend_none", WF_REF))
     if not names:
         print("no walk-forward predictions yet")
         return
