@@ -9,10 +9,16 @@ the field-mean version also loses the within-field information the pixel LSTM cv
     python -I scripts/cybench/23_finetune_pixel.py --runs cyftpx_pre --folds 2018 --members 1 --tag _smoke
     python -I scripts/cybench/23_finetune_pixel.py --fracs 0.1 0.25 0.5   # data-size curve (3 draws x 3 members each)
     python -I scripts/cybench/23_finetune_pixel.py --report                # -> docs/cybench_finetune_datasize.md
+    python -I scripts/cybench/23_finetune_pixel.py --runs cyftpxb_pre cyftpxb_scratch   # + S2 bands (builds pixel_bands/)
 
 Runs (RUNS):
     cyftpx_pre      init from the pretraining checkpoint (15_pretrain.py), all weights, lr 3e-4 (as cyft_pre)
     cyftpx_scratch  random init, lr 1e-3 (as cyft_scratch)
+    cyftpxb_pre     cyftpx_pre + the pixel's 12 S2 bands, NDRE and NDMI as 14 extra daily channels (user, 2026-12-02:
+                    "empty S2 inputs in the region model, available when fine-tuning"): zero inputs in the pretraining
+                    would leave their weights untrained, so the checkpoint gets the channels with conv weights starting
+                    at 0 (the network starts exactly as pretrained; as the new static columns of 17)
+    cyftpxb_scratch the same 24-channel network from a random start, lr 1e-3
 Pixels: a fixed random sample of up to PIXELS labelled pixels per field-year (all if fewer; seed SEED), the same for
 training and prediction; field prediction = mean over the field-year's sampled pixels (the map mean of the sample).
 Pixel NDVI: B08 / B04 of every kept scene of lstm/scenes (>= 5 % of the field clear) where the pixel itself is clear
@@ -24,6 +30,11 @@ Target: pixel yield z-scored per country x crop with the training pixels' mean /
 cv_1d_aug_fz); loss = MSE over pixels; early stopping on field_z of the val year (field mean of the pixel
 predictions vs the field mean target, in the same z units; groups with >= 5 val field-years). Training field-years
 without full weather are left out (1 Swiss field-year of 2025).
+Bands (cyftpxb_*): BANDS of the same sampled pixels, reflectance (DN / 10000) where the band is valid, NDRE (B08, B05) /
+NDMI (B08, B11) clipped to [-1, 1], all as src/features.py, each linearly interpolated per day as the NDVI (interp_daily = cb.ndvi_daily per channel,
+NaN without any observation -> 0 after standardising); standardised per channel with the mean / SD of up to
+BAND_SAMPLE training pixels of the fold; augmentation noise as the other channels. Stored as
+<work_dir>/cybench/pixel_bands/bands.npy (float16, pixels x days x 14, ~6.7 GB, kept on the GPU).
 Data-size curve (plan Part C4 step 4; user, 2026-12-01: does the pretraining help with few fields?): --fracs keeps
 only that share of the fold's training field-years, drawn per country x crop (at least MIN_GROUP per group, all if
 fewer; seed = draw, fold, share, so pretrained and scratch get the same fields), DRAWS draws, SUB_MEMBERS members;
@@ -59,11 +70,17 @@ FD = importlib.import_module("16_field_daily")
 FT = importlib.import_module("17_finetune")
 B04, B08 = 3, 7
 
-RUNS = {"cyftpx_pre": {"init": "pretrain", "lr": 3e-4}, "cyftpx_scratch": {"init": "scratch", "lr": 1e-3}}
+RUNS = {"cyftpx_pre": {"init": "pretrain", "lr": 3e-4}, "cyftpx_scratch": {"init": "scratch", "lr": 1e-3},
+        "cyftpxb_pre": {"init": "pretrain", "lr": 3e-4, "bands": True},
+        "cyftpxb_scratch": {"init": "scratch", "lr": 1e-3, "bands": True}}
 TRAIN = {"batch": 1024, "max_epochs": 60, "patience": 10, "min_val_fields": 5, "eval_batch": 4096}
 PIXELS, SEED = 200, 0
 MEMBERS = 5
 FRACS_DEFAULT, DRAWS, SUB_MEMBERS, MIN_GROUP = (0.1, 0.25, 0.5), 3, 3, 5
+S2 = ["B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B8A", "B09", "B11", "B12"]   # lstm/scenes band order
+INDICES = {"ndre": ("B08", "B05"), "ndmi": ("B08", "B11")}   # as src/features.py (NDVI is already a channel)
+BANDS = S2 + list(INDICES)
+BAND_SAMPLE = 5000
 
 
 # ---------------------------------------------------------------------------------------------------- inputs
@@ -112,14 +129,101 @@ def build(work: Path, out: Path) -> None:
           f"{int((np.concatenate(obs).sum(1) == 0).sum())}", flush=True)
 
 
+def interp_daily(day: np.ndarray, v: np.ndarray, n: int) -> np.ndarray:
+    """cb.ndvi_daily for many series at once: v (series, scenes, channels) with NaN = no observation -> (series, n,
+    channels) linearly interpolated on days 0..n-1, constant outside the observations, NaN without any."""
+    keep = (day >= 0) & (day < n)
+    day, v = day[keep], v[:, keep]
+    o = np.argsort(day, kind="stable")
+    day, v = day[o], v[:, o]
+    m = v.shape[1]
+    out = np.full((v.shape[0], n, v.shape[2]), np.nan, np.float32)
+    if m == 0:
+        return out
+    ok = np.isfinite(v)
+    k = np.arange(m)[None, :, None]
+    prev = np.maximum.accumulate(np.where(ok, k, -1), axis=1)                        # last valid scene <= j
+    nxt = np.minimum.accumulate(np.where(ok, k, m)[:, ::-1], axis=1)[:, ::-1]        # first valid scene >= j
+    j = np.searchsorted(day, np.arange(n), side="right") - 1                         # last scene on / before the day
+    lo = np.where((j >= 0)[None, :, None], prev[:, np.clip(j, 0, m - 1)], -1)
+    hi = np.where((j + 1 < m)[None, :, None], nxt[:, np.clip(j + 1, 0, m - 1)], m)
+    vl = np.take_along_axis(v, np.clip(lo, 0, m - 1), axis=1)
+    vh = np.take_along_axis(v, np.clip(hi, 0, m - 1), axis=1)
+    dl, dh = day[np.clip(lo, 0, m - 1)], day[np.clip(hi, 0, m - 1)]
+    has_l, has_h = lo >= 0, hi < m
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (np.arange(n)[None, :, None] - dl) / (dh - dl)
+        both = vl + w * (vh - vl)
+    out = np.where(has_l & has_h, both, np.where(has_l, vl, np.where(has_h, vh, np.nan)))
+    return out.astype(np.float32)
+
+
+def build_bands(work: Path, src: Path, out: Path) -> None:
+    """Daily S2 bands + NDRE / NDMI of the pixels sampled by build() (same order as pixels.parquet)."""
+    sd = work / "lstm" / "scenes"
+    info = json.loads((sd / "info.json").read_text())
+    assert info["bands"] == S2
+    values = np.memmap(sd / "values.u16", dtype=np.uint16, mode="r", shape=tuple(info["shape"]))
+    fy = pd.read_parquet(sd / "fields.parquet").set_index("field")
+    sc = {f: g.sort_values("k")["day"].to_numpy() for f, g in pd.read_parquet(sd / "scenes.parquet").groupby("field")}
+    t = pd.read_parquet(work / "cybench" / "field_daily" / "fields.parquet", columns=["field"])
+    px = pd.read_parquet(src / "pixels.parquet")
+    pinfo = json.loads((src / "info.json").read_text())
+    n_days, first = pinfo["n_days"], pinfo["first_day"]
+    out.mkdir(parents=True, exist_ok=True)
+    arr = np.lib.format.open_memmap(out / "bands.npy", mode="w+", dtype=np.float16, shape=(len(px), n_days, len(BANDS)))
+    bounds = np.flatnonzero(np.r_[True, np.diff(px["fy"].to_numpy()) != 0, True])
+    fys, pix = px["fy"].to_numpy(), px["pixel"].to_numpy()
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        f = t["field"].iat[fys[a]]
+        r = fy.loc[f]
+        s0, s1, n = int(r["start"]), int(r["stop"]), int(r["n_scenes"])
+        if not n:
+            arr[a:b] = np.nan
+            continue
+        raw = np.asarray(values[int(r["offset"]):int(r["offset"]) + (s1 - s0) * n]).reshape(s1 - s0, n, 12)[pix[a:b] - s0]
+        x = np.where(raw != info["missing_value"], raw.astype(np.float32) / 10000, np.nan)   # DN / 10000 as src/scenes.py
+        idx = []
+        for i1, i2 in INDICES.values():
+            u, w = x[..., S2.index(i1)], x[..., S2.index(i2)]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                idx.append(np.where(u + w > 0, np.clip((u - w) / (u + w), -1, 1), np.nan))
+        arr[a:b] = interp_daily(sc[f] - first, np.concatenate([x, np.stack(idx, -1)], -1), n_days).astype(np.float16)
+        if fys[a] % 250 == 0:
+            print(f"{fys[a]} field-years", flush=True)
+    arr.flush()
+    (out / "info.json").write_text(json.dumps(
+        {"bands": BANDS, "pixels": "cybench/pixel_daily/pixels.parquet (same rows)", "first_day": first,
+         "n_days": n_days, "source": "scripts/cybench/23_finetune_pixel.py"}, indent=1))
+    print(f"bands of {len(px)} pixels -> {out / 'bands.npy'}", flush=True)
+
+
+def build_model(ck: dict, init: str, dev, extra: int) -> torch.nn.Module:
+    """FT.build_model with `extra` dynamic channels at the end; their conv weights start at 0 when pretrained."""
+    if not extra:
+        return FT.build_model(ck, init, dev)
+    m = ck["model"]
+    model = R.ConvLSTM(m["n_dyn"] + extra, m["n_static"] + len(FT.NEW), m["dropout"], attn=m["attn"], heads=m["heads"])
+    if init == "pretrain":
+        st = dict(ck["state"])
+        w = st["lstm.lstm.weight_ih_l0"]
+        st["lstm.lstm.weight_ih_l0"] = torch.cat([w, torch.zeros(w.shape[0], len(FT.NEW))], dim=1)
+        w = st["conv.0.weight"]
+        st["conv.0.weight"] = torch.cat([w, torch.zeros(w.shape[0], extra, w.shape[2])], dim=1)
+        model.load_state_dict(st)
+    return model.to(dev)
+
+
 class PixelBatcher(FT.FieldBatcher):
     """FieldBatcher over pixels: the field-year's weather and static inputs, the pixel's own NDVI and flag."""
 
-    def __init__(self, X, t, ck, ndvi_ms, dev, pfy: np.ndarray, pndvi: np.ndarray, pobs: np.ndarray):
+    def __init__(self, X, t, ck, ndvi_ms, dev, pfy: np.ndarray, pndvi: np.ndarray, pobs: np.ndarray,
+                 pbands: torch.Tensor | None = None, bands_ms: tuple[torch.Tensor, torch.Tensor] | None = None):
         super().__init__(X, t, ck, ndvi_ms, dev)
         self.fy = torch.from_numpy(pfy).to(dev)
         self.pn = torch.from_numpy(pndvi).to(dev)
         self.po = torch.from_numpy(pobs).to(dev)
+        self.pb, self.bands_ms = pbands, bands_ms   # GPU (pixels, days, BANDS) and per-channel mean / SD, or None
 
     def __call__(self, i: torch.Tensor, aug: bool = False):
         f = self.fy[i]
@@ -139,7 +243,13 @@ class PixelBatcher(FT.FieldBatcher):
             b = torch.randn(len(i), 1, device=z.device) * R.REG["ndvi_offset"]
             z[..., self.ndvi] = z[..., self.ndvi] * a + b
         c = (torch.nan_to_num(x[..., self.cum]).cumsum(1) - self.cum_mu) / self.cum_sd
-        return torch.nan_to_num(torch.cat([z, c], dim=-1)), self.S[f]
+        parts = [z, c]
+        if self.pb is not None:
+            zb = (self.pb[i[:, None], d].float() - self.bands_ms[0]) / self.bands_ms[1]
+            if aug:
+                zb = zb + torch.randn_like(zb) * R.REG["noise"]
+            parts.append(zb)
+        return torch.nan_to_num(torch.cat(parts, dim=-1)), self.S[f]
 
 
 # ---------------------------------------------------------------------------------------------------- training
@@ -149,7 +259,7 @@ def member(B: PixelBatcher, ck: dict, opts: dict, tr: np.ndarray, ztr: np.ndarra
     repeat: each epoch passes over the training pixels this many times (data-size curve)."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    model = FT.build_model(ck, opts["init"], dev)
+    model = build_model(ck, opts["init"], dev, len(BANDS) if B.pb is not None else 0)
     opt = torch.optim.AdamW(model.parameters(), lr=opts["lr"], weight_decay=R.REG["wd"])
     scaler = torch.amp.GradScaler()
     tz = torch.from_numpy(ztr.astype(np.float32)).to(dev)
@@ -205,7 +315,8 @@ def subsample(idx: np.ndarray, g: np.ndarray, frac: float, draw: int, T: str) ->
 
 
 def run_fold(name: str, opts: dict, T: str, X: np.ndarray, t: pd.DataFrame, px: pd.DataFrame, pndvi: np.ndarray,
-             pobs: np.ndarray, paths: dict, members: int, out: Path, dev, frac: float = 1.0, draw: int = 0) -> None:
+             pobs: np.ndarray, paths: dict, members: int, out: Path, dev, frac: float = 1.0, draw: int = 0,
+             pbands: torch.Tensor | None = None) -> None:
     t0 = time.time()
     sp = load_split(paths["split_suite"], "world", f"cv{T}", "all")
     pos = pd.Series(np.arange(len(t)), index=t["field"])
@@ -225,11 +336,19 @@ def run_fold(name: str, opts: dict, T: str, X: np.ndarray, t: pd.DataFrame, px: 
     nd = pndvi[pidx["train"]][:, FD.PAD:-FD.PAD].astype(np.float32)
     ndvi_ms = (float(np.nanmean(nd)), float(np.nanstd(nd)))
     del nd
+    bands_ms = None
+    if opts.get("bands"):
+        sel = np.random.default_rng(int(T)).choice(pidx["train"], min(BAND_SAMPLE, len(pidx["train"])), replace=False)
+        xb = pbands[torch.from_numpy(np.sort(sel)).to(dev)][:, FD.PAD:-FD.PAD].float()
+        bm = torch.nanmean(xb, dim=(0, 1))
+        bands_ms = (bm, torch.sqrt(torch.nanmean((xb - bm) ** 2, dim=(0, 1))))
+        del xb
+        torch.cuda.empty_cache()
     preds = {r: [] for r in ("val", "test")}
     bests, hist = [], []
     for k in range(members):
         ck = torch.load(paths["work_dir"] / "cybench" / "pretrain" / FT.PRETRAIN / f"fold{T}_m{k}.pt", weights_only=False)
-        B = PixelBatcher(X, t, ck, ndvi_ms, dev, pfy, pndvi, pobs)
+        B = PixelBatcher(X, t, ck, ndvi_ms, dev, pfy, pndvi, pobs, pbands if opts.get("bands") else None, bands_ms)
         p, b, h = member(B, ck, opts, pidx["train"], zpx[pidx["train"]], pidx["val"], pfy[pidx["val"]],
                          zf[fidx["val"]], g[fidx["val"]], [pidx["val"], pidx["test"]], 1000 * k + 42, dev, repeat)
         for r, pp in zip(("val", "test"), p):
@@ -259,7 +378,8 @@ def run_fold(name: str, opts: dict, T: str, X: np.ndarray, t: pd.DataFrame, px: 
         "split": f"world/cv{T}/all", "config": name, "split_attrs": sp["attrs"], "model": "cybench_finetune_pixel",
         "init": opts["init"], "pretrain": FT.PRETRAIN if opts["init"] == "pretrain" else None, "lr": opts["lr"],
         "train": TRAIN, "reg": R.REG, "pixels_per_field": PIXELS, "train_share": frac, "draw": draw,
-        "epoch_repeat": repeat, "ndvi_standardisation": ndvi_ms,
+        "epoch_repeat": repeat, "ndvi_standardisation": ndvi_ms, "bands": BANDS if opts.get("bands") else None,
+        "bands_standardisation": None if bands_ms is None else [v.tolist() for v in bands_ms],
         "best_epoch": int(np.median([b["best_epoch"] for b in bests])), "members": bests,
         "epochs_run": int(np.sum([b["epochs_run"] for b in bests])),
         "n_fields": {r: int(len(fidx[r])) for r in fidx}, "n_pixels": {r: int(len(pidx[r])) for r in pidx},
@@ -350,6 +470,12 @@ def main() -> None:
     px = pd.read_parquet(pd_dir / "pixels.parquet")
     pndvi, pobs = np.load(pd_dir / "ndvi.npy"), np.load(pd_dir / "obs.npy")
     dev = torch.device("cuda")
+    pbands = None
+    if any(RUNS[r].get("bands") for r in args.runs):
+        pb_dir = work / "cybench" / "pixel_bands"
+        if not (pb_dir / "info.json").exists():
+            build_bands(work, pd_dir, pb_dir)
+        pbands = torch.from_numpy(np.load(pb_dir / "bands.npy")).to(dev)
     plan = [(1.0, 0, "")] if args.fracs is None else \
         [(f, d, f"_f{round(100 * f)}_d{d}") for f in args.fracs for d in args.draws]
     members = args.members or (MEMBERS if args.fracs is None else SUB_MEMBERS)
@@ -361,7 +487,7 @@ def main() -> None:
                 if (out / "metrics.json").exists() and not args.overwrite:
                     print(f"skip {out} (exists)", flush=True)
                     continue
-                run_fold(run, RUNS[name], T, X, t, px, pndvi, pobs, paths, members, out, dev, frac, draw)
+                run_fold(run, RUNS[name], T, X, t, px, pndvi, pobs, paths, members, out, dev, frac, draw, pbands)
         if args.fracs is not None and not args.tag:
             report(work, list(FRACS_DEFAULT), REPO_ROOT / "docs" / "cybench_finetune_datasize.md")
 

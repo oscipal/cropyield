@@ -403,6 +403,7 @@ MODEL_FAMILIES = {
     "Hyperparameter tuning (CV)": ["cv_1d_hp_h16", "cv_1d_hp_h64", "cv_1d_hp_h128", "cv_1d_hp_l2", "cv_1d_hp_l3", "cv_1d_hp_lr3e3",
                                    "cv_1d_hp_lr1e2", "cv_1d_hp_lr3e4", "cv_1d_hp_do04", "cv_1d_hp_wd1e3", "cv_1d_hp_ppf100", "cv_1d_hp_lr1e4"],
     "CY-Bench fine-tuning (CV)": ["cyft_pre", "cyft_head", "cyft_scratch", "cyftpx_pre", "cyftpx_scratch",
+                                  "cyftpxb_pre", "cyftpxb_scratch",
                                   "cv_1d_aug_cyz_fz"]
     + [f"cyftpx_{i}_f{p}_d{d}" for p in (10, 25, 50) for d in range(3) for i in ("pre", "scratch")],
     "Tabular field models (CV)": ["cv_tab_tabpfn", "cv_tab_xgb", "cv_tab_blend"],
@@ -519,6 +520,14 @@ VARIANT_NOTES = {
                   "-0.08; draws spread -0.11 to +0.20 at 10 %; no gain with few fields either. Not kept.",
     "cyftpx_scratch": "The same pixel-level network and inputs from a random start, lr 1e-3 (the scratch baseline of "
                       "cyftpx_pre).",
+    "cyftpxb_pre": "cyftpx_pre + the pixel's 12 S2 bands, NDRE and NDMI as 14 extra daily channels whose conv weights "
+                   "start at 0 (= empty S2 channels in the pretraining; scripts/cybench/23_finetune_pixel.py), lr 3e-4. "
+                   "Test median group R² 0.34 / cell -0.02 (cv_1d_aug_fz 0.32 / 0.20); paired vs cv_1d_aug_fz -0.06 "
+                   "(3 / 9), cell -0.10 (19 / 44); vs cyftpxb_scratch -0.06 (3 / 9), cell -0.07 (19 / 44): the "
+                   "pretraining costs once the bands are in. Not kept.",
+    "cyftpxb_scratch": "The same 24-channel pixel network (NDVI + weather + 14 S2 channels) from a random start, lr 1e-3. "
+                       "Test 0.27 / 0.11; paired vs cv_1d_aug_fz -0.02 (4 / 9), cell +0.01 (23 / 44), i.e. at the pixel "
+                       "LSTM's level; vs cyftpx_scratch (no bands) +0.08 (8 / 9), cell +0.19 (32 / 44).",
     "cv_1d_aug_prevsow_fz": "cv_1d_aug_fz + previous crop (one-hot, unknown = all zeros; known for ~40 % of the "
                             "field-years) + sowing day as static inputs; same seed. Result: within seed noise (test group "
                             "-0.01, val -0.05 vs cv_1d_aug_fz; DE wheat / rapeseed unchanged), BR corn worse; AR "
