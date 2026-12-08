@@ -512,8 +512,11 @@ VARIANT_NOTES = {
     "cyftpx_pre": "Pixel-level fine-tuning (scripts/cybench/23_finetune_pixel.py): the pretrained region model "
                   "trained on pixel yields with each pixel's own daily S2 NDVI (200 sampled pixels per field-year) + "
                   "the field's weather, all weights, lr 3e-4; field = mean of its pixels' predictions. Test median group "
-                  "R² 0.26 (val 0.34) vs scratch -0.01 (0.26), field-level cyft_pre 0.08 (0.35), cv_1d_aug_fz 0.32 "
-                  "(0.39); pre vs scratch paired test +0.01, val +0.13, cell R² equal. Not kept.",
+                  "R² 0.26 vs scratch -0.01, field-level cyft_pre 0.08, cv_1d_aug_fz 0.32; pre vs scratch paired "
+                  "+0.01, cell R² equal. Data-size curve (runs _f<pct>_d<draw>: 10 / 25 / 50 % of the training "
+                  "field-years, 3 draws x 3 members, same fields for pre and scratch; docs/cybench_finetune_datasize.md): "
+                  "pre vs scratch paired group R² (median of draws) +0.03 / -0.00 / +0.00, cell R² +0.05 / +0.01 / "
+                  "-0.08; draws spread -0.11 to +0.20 at 10 %; no gain with few fields either. Not kept.",
     "cyftpx_scratch": "The same pixel-level network and inputs from a random start, lr 1e-3 (the scratch baseline of "
                       "cyftpx_pre).",
     "cv_1d_aug_prevsow_fz": "cv_1d_aug_fz + previous crop (one-hot, unknown = all zeros; known for ~40 % of the "
