@@ -183,7 +183,7 @@ docs/
   results_cv_district.md          CV: + past district yield level as a field input (cv_1d_aug_district_fz, 22_cv_report.py)
   results_cv_soilterr.md          CV: + SoilGrids 0-30 cm + terrain as field inputs (cv_1d_aug_soilterr_fz, 22_cv_report.py)
   results_cv_inseason.md          CV: in-season forecast, inputs cut 30 / 60 d before the typical harvest (cv_1d_aug_cut30/60_fz, 22_cv_report.py)
-  pages/cybench_finetuning.html   meeting page on the CY-Bench fine-tuning (test only), published as a private claude.ai artifact https://claude.ai/artifact/9PERDrqnKAhGQyNUiXsN1c
+  pages/cybench_finetuning.html   meeting page on the CY-Bench fine-tuning: inputs of the region model and the fine-tuned field model, test scores per approach pretrained vs scratch, published as a private claude.ai artifact https://claude.ai/artifact/9PERDrqnKAhGQyNUiXsN1c
   cybench_finetune_datasize.md    fine-tuning with fewer fields: pretrained vs scratch at 10 / 25 / 50 / 100 % of the training field-years, test only (23_finetune_pixel.py)
   results_cv_cybench.md           CV: CY-Bench pretrained + fine-tuned field-level and pixel-level models vs scratch vs cv_1d_aug_fz (17_finetune.py, 23_finetune_pixel.py, 22_cv_report.py)
   cybench_field_region_z.md       pretrained region model's year score on our fields: year r / cell r vs field yield (18_field_region_z.py)
